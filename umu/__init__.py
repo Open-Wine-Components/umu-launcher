@@ -1,6 +1,6 @@
 __version__ = "1.4.4"  # noqa: D104
 __runtime_versions__ = (
-    ("steamrt4", "steamrt4", "4183110"),
+    ("umurt4", "umurt4", "4183110"),
     ("sniper", "steamrt3", "1628350"),
     ("soldier", "steamrt2", "1391110"),
 )

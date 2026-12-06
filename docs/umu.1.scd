@@ -172,13 +172,13 @@ _UMU_RUNTIME_UPDATE_
 	Set _0_ to disable updates.
 
 _UMU_RUNTIME_INDEX_URL_
-	Optional. URL of the file that names the latest runtime version. _{variant}_ is replaced with the runtime variant without _-arm64_ (e.g. _steamrt4_). Otherwise, defaults to _https://repo.steampowered.com/{variant}/images/latest-public-beta.txt_.
+	Optional. URL of the file that names the latest runtime version, for every runtime. _{variant}_ is replaced with the runtime variant without _-arm64_ (e.g. _umurt4_). Otherwise, defaults to _https://open-wine-components.github.io/umu-runtime/{variant}/images/latest-public-beta.txt_ for umu-runtime (_umurt4_, used for Proton's Steam Linux Runtime 4) and _https://repo.steampowered.com/{variant}/images/latest-public-beta.txt_ for Valve's sniper and soldier.
 
 _UMU_RUNTIME_FILES_URL_
-	Optional. Base URL serving _SHA256SUMS_, _BUILD_ID.txt_ and the runtime archive for a version. _{variant}_ and _{version}_ are replaced. Otherwise, defaults to _https://repo.steampowered.com/{variant}/images/{version}_.
+	Optional. Base URL serving _SHA256SUMS_, _BUILD_ID.txt_ and the runtime archive for a version, for every runtime. _{variant}_ and _{version}_ are replaced. Otherwise, defaults to _https://github.com/Open-Wine-Components/umu-runtime/releases/download/{variant}-{version}_ for umu-runtime and _https://repo.steampowered.com/{variant}/images/{version}_ for Valve's runtimes.
 
 _UMU_RUNTIME_ARCHIVE_PREFIX_
-	Optional. Prefix of the runtime archive name, e.g. _<prefix>\_4.tar.xz_. The archive's top-level directory must have the same name. Otherwise, defaults to _SteamLinuxRuntime_.
+	Optional. Prefix of the runtime archive name, e.g. _<prefix>\_4.tar.xz_. The archive's top-level directory must have the same name. Otherwise, defaults to _UmuLinuxRuntime_ for umu-runtime and _SteamLinuxRuntime_ for Valve's runtimes.
 
 _UMU_NO_PROTON_
 	Optional. Runs the executable natively within the Steam Linux Runtime. Intended for native Linux games.

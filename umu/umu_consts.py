@@ -105,22 +105,28 @@ else:
 
 # Constant defined in prctl.h
 # See prctl(2) for more details
-# Where the container runtime is fetched from. The defaults are Valve's Steam
-# Linux Runtime server; a fork can be used by overriding these. Placeholders:
-# {variant} is the runtime variant without "-arm64" (e.g. steamrt4) and
-# {version} is the value read from the index URL.
-UMU_RUNTIME_INDEX_URL: str = os.environ.get(
-    "UMU_RUNTIME_INDEX_URL",
-    "https://repo.steampowered.com/{variant}/images/latest-public-beta.txt",
-)
-UMU_RUNTIME_FILES_URL: str = os.environ.get(
-    "UMU_RUNTIME_FILES_URL",
-    "https://repo.steampowered.com/{variant}/images/{version}",
-).rstrip("/")
-# Archive name prefix; the archive's top-level directory must match the name.
-UMU_RUNTIME_ARCHIVE_PREFIX: str = os.environ.get(
-    "UMU_RUNTIME_ARCHIVE_PREFIX", "SteamLinuxRuntime"
-)
+# Where container runtimes are fetched from. umu-runtime (umurt*) comes from
+# Open-Wine-Components; Valve's older runtimes (soldier, sniper) from Valve's
+# Steam Linux Runtime server. Placeholders: {variant} is the runtime variant
+# without "-arm64" (e.g. umurt4) and {version} is the value read from the
+# index URL. Each entry: (index URL, files URL, archive name prefix).
+UMU_RUNTIME_SOURCES: dict[str, tuple[str, str, str]] = {
+    "umurt": (
+        "https://open-wine-components.github.io/umu-runtime/{variant}/images/latest-public-beta.txt",
+        "https://github.com/Open-Wine-Components/umu-runtime/releases/download/{variant}-{version}",
+        "UmuLinuxRuntime",
+    ),
+    "steamrt": (
+        "https://repo.steampowered.com/{variant}/images/latest-public-beta.txt",
+        "https://repo.steampowered.com/{variant}/images/{version}",
+        "SteamLinuxRuntime",
+    ),
+}
+# Setting these overrides the defaults above for every runtime. The
+# archive's top-level directory must match the archive name.
+UMU_RUNTIME_INDEX_URL: str | None = os.environ.get("UMU_RUNTIME_INDEX_URL")
+UMU_RUNTIME_FILES_URL: str | None = os.environ.get("UMU_RUNTIME_FILES_URL")
+UMU_RUNTIME_ARCHIVE_PREFIX: str | None = os.environ.get("UMU_RUNTIME_ARCHIVE_PREFIX")
 
 PR_SET_CHILD_SUBREAPER = 36
 
