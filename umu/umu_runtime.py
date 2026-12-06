@@ -10,13 +10,22 @@ from pathlib import Path
 from shutil import move
 from subprocess import run  # nosec B404
 from tempfile import TemporaryDirectory, mkdtemp
+from urllib.parse import urlsplit
 
 from urllib3.exceptions import HTTPError, ProtocolError, ReadTimeoutError
 from urllib3.poolmanager import PoolManager
 from urllib3.response import BaseHTTPResponse
 
 from umu import vdf
-from umu.umu_consts import UMU_CACHE, UMU_LOCAL, FileLock, HTTPMethod
+from umu.umu_consts import (
+    UMU_CACHE,
+    UMU_LOCAL,
+    UMU_RUNTIME_ARCHIVE_PREFIX,
+    UMU_RUNTIME_FILES_URL,
+    UMU_RUNTIME_INDEX_URL,
+    FileLock,
+    HTTPMethod,
+)
 from umu.umu_log import log
 from umu.umu_util import (
     exchange,
@@ -77,13 +86,17 @@ def _install_umu(
     ret: int = 0  # Exit code from zenity
     thread_pool, http_pool = session_pools
     codename, variant, _ = runtime_ver
-    host: str = "repo.steampowered.com"
-    base_url: str = f"https://{host}/{variant.removesuffix('-arm64')}/images/{version}/"
+    base_url: str = UMU_RUNTIME_FILES_URL.format(
+        variant=variant.removesuffix("-arm64"), version=version
+    )
+    host: str = urlsplit(base_url).netloc
 
     if codename.removeprefix("steamrt").removesuffix("-arm64").isdigit():
-        archive = f"SteamLinuxRuntime_{codename.removeprefix('steamrt')}.tar.xz"
+        archive = (
+            f"{UMU_RUNTIME_ARCHIVE_PREFIX}_{codename.removeprefix('steamrt')}.tar.xz"
+        )
     else:
-        archive = f"SteamLinuxRuntime_{codename}.tar.xz"
+        archive = f"{UMU_RUNTIME_ARCHIVE_PREFIX}_{codename}.tar.xz"
     parts = tmp.joinpath(f"{archive}.parts")
 
     log.debug("Using endpoint '%s' for requests", base_url)
@@ -110,7 +123,6 @@ def _install_umu(
     if not os.environ.get("UMU_ZENITY") or ret:
         digest: str = ""
         buildid: str = ""
-        endpoint: str = f"/{variant.removesuffix('-arm64')}/images/{version}"
         hashsum = sha256()
         headers: dict[str, str] | None = None
         cached_parts: Path
@@ -118,7 +130,7 @@ def _install_umu(
         # Get the digest for the runtime archive
         resp = http_pool.request(
             HTTPMethod.GET.value,
-            f"https://{host}{endpoint}/SHA256SUMS",
+            f"{base_url}/SHA256SUMS",
             preload_content=False,
         )
         if resp.status != HTTPStatus.OK:
@@ -137,7 +149,7 @@ def _install_umu(
         # Get BUILD_ID.txt. We'll use the value to identify the file when cached.
         # This will guarantee we'll be picking up the correct file when resuming
         resp = http_pool.request(
-            HTTPMethod.GET.value, f"https://{host}{endpoint}/BUILD_ID.txt"
+            HTTPMethod.GET.value, f"{base_url}/BUILD_ID.txt"
         )
         if resp.status != HTTPStatus.OK:
             err: str = f"{host} returned the status: {resp.status}"
@@ -164,7 +176,7 @@ def _install_umu(
 
         resp = http_pool.request(
             HTTPMethod.GET.value,
-            f"https://{host}{endpoint}/{archive}",
+            f"{base_url}/{archive}",
             preload_content=False,
             headers=headers,
         )
@@ -200,7 +212,7 @@ def _install_umu(
                         }
                         resp = http_pool.request(
                             HTTPMethod.GET.value,
-                            f"https://{host}{endpoint}/{archive}",
+                            f"{base_url}/{archive}",
                             preload_content=False,
                             headers=headers,
                         )
@@ -226,7 +238,7 @@ def _install_umu(
             err: str = (
                 f"Digest mismatched: {archive}\n"
                 "Possible reason: cached file corrupted or failed to acquire upstream digest\n"
-                f"Link: {host}{endpoint}/{archive}"
+                f"Link: {base_url}/{archive}"
             )
             raise ValueError(err)
 
@@ -273,10 +285,9 @@ def setup_umu(
 
     _, http_pool = session_pools
     codename, variant, _ = runtime_ver
-    host: str = "repo.steampowered.com"
-    endpoint: str = f"/{variant.removesuffix('-arm64')}/images"
-    url: str = f"https://{host}{endpoint}/latest-public-beta.txt"
-    log.debug("Sending request to '%s' for 'latest-public-beta.txt'...", url)
+    url: str = UMU_RUNTIME_INDEX_URL.format(variant=variant.removesuffix("-arm64"))
+    host: str = urlsplit(url).netloc
+    log.debug("Sending request to '%s' for the latest runtime version...", url)
     resp = http_pool.request(HTTPMethod.GET.value, url)
     if resp.status != HTTPStatus.OK:
         log.error("%s returned the status: %s", host, resp.status)
