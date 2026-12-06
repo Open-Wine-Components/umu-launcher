@@ -755,6 +755,7 @@ def resolve_runtime() -> UmuRuntime:
         "steamrt2": ProtonVersion.UMUSoldier.value,
         "steamrt3": ProtonVersion.UMUSniper.value,
         "steamrt4": ProtonVersion.UMUSteamRT4.value,
+        "steamrt4-arm64": ProtonVersion.UMUSteamRT4_arm64.value,
     }
     if os.environ.get("RUNTIMEPATH") and (
         os.environ.get("UMU_NO_PROTON") or not os.environ.get("PROTONPATH")
@@ -765,18 +766,28 @@ def resolve_runtime() -> UmuRuntime:
     if not os.environ.get("PROTONPATH"):
         os.environ["PROTONPATH"] = ProtonVersion.UMULatest.value
 
+    default_steamrt4 = (
+        RUNTIME_NAMES["steamrt4-arm64"]
+        if platform.machine() == "aarch64"
+        else RUNTIME_NAMES["steamrt4"]
+    )
     named_runtimes = {
-        RUNTIME_NAMES["steamrt4"]: {
-            ProtonVersion.UMUSteamRT4.value,
+        RUNTIME_NAMES["steamrt4"]: {ProtonVersion.UMUSteamRT4.value},
+        RUNTIME_NAMES["steamrt4-arm64"]: {ProtonVersion.UMUSteamRT4_arm64.value},
+        RUNTIME_NAMES["sniper"]: {ProtonVersion.UMUSniper.value},
+        RUNTIME_NAMES["soldier"]: {
+            ProtonVersion.UMUScout.value,
+            ProtonVersion.UMUSoldier.value,
+        },
+    }
+    named_runtimes[default_steamrt4].update(
+        {
             ProtonVersion.UMULatest.value,
             ProtonVersion.UMUProton.value,
             ProtonVersion.GEProton.value,
             ProtonVersion.GELatest.value,
-        },
-        RUNTIME_NAMES["steamrt4-arm64"]: { ProtonVersion.UMUSteamRT4_arm64.value },
-        RUNTIME_NAMES["sniper"]: { ProtonVersion.UMUSniper.value },
-        RUNTIME_NAMES["soldier"]: { ProtonVersion.UMUScout.value, ProtonVersion.UMUSoldier.value },
-    }
+        }
+    )
 
     for name in named_runtimes:
         if (protonpath := os.environ.get("PROTONPATH")) in named_runtimes[name]:
@@ -946,8 +957,12 @@ def umu_run(args: Namespace | tuple[str, list[str]]) -> int:
                 f"Failed to match '{os.environ.get('PROTONPATH')}' with a container runtime"
             )
             raise ValueError(err)
-        if runtime.machine == 'aarch64' and platform.machine() == 'x86_64':
-            err: str = 'Refusing to use aarch64 runtime on x86_64. Did you download the wrong Proton variant?'
+        host_machine = platform.machine()
+        if runtime.name != "host" and runtime.machine != host_machine:
+            err: str = (
+                f"Refusing to use {runtime.machine} runtime on {host_machine}. "
+                "Did you download the wrong Proton variant?"
+            )
             raise ValueError(err)
 
         # runtime_name, runtime_variant, runtime_appid

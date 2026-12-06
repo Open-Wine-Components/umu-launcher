@@ -32,7 +32,7 @@ from umu.umu_consts import (
     HTTPMethod,
 )
 from umu.umu_log import log
-from umu.umu_runtime import RUNTIME_NAMES, RUNTIME_VERSIONS
+from umu.umu_runtime import RUNTIME_NAMES, RUNTIME_VERSIONS, CompatLayer
 from umu.umu_util import (
     extract_tarfile,
     file_digest,
@@ -47,6 +47,46 @@ SessionPools = tuple[ThreadPoolExecutor, PoolManager]
 # umu will download and extract fetched resources in separate directories
 # First element is a subdir in /tmp which is to download, while second in $XDG_CACHE_HOME
 SessionCaches = tuple[Path, Path]
+
+# Releases can ship builds for multiple architectures side by side (e.g.
+# GE-Proton11-1.tar.gz / GE-Proton11-1-x86_64.tar.gz and
+# GE-Proton11-1-aarch64.tar.gz). umu_runtime.py only supports x86_64 and
+# aarch64 as hosts today (anything else raises at import time), so the
+# default (x86_64) build may carry no suffix while every other supported
+# architecture is identified explicitly here.
+_NON_DEFAULT_ARCH_MARKERS: dict[str, str] = {"aarch64": "-aarch64"}
+
+
+def _matches_host_arch(name: str) -> bool:
+    """Return whether a release asset or tool name matches the host architecture."""
+    machine = platform.machine()
+    required_marker = _NON_DEFAULT_ARCH_MARKERS.get(machine)
+    if required_marker is not None:
+        return required_marker in name
+    foreign_markers = tuple(
+        marker
+        for arch, marker in _NON_DEFAULT_ARCH_MARKERS.items()
+        if arch != machine
+    )
+    return not any(marker in name for marker in foreign_markers)
+
+
+def _compat_matches_host_arch(proton: Path) -> bool:
+    """Return whether an installed compatibility tool matches the host architecture."""
+    if proton.joinpath("toolmanifest.vdf").is_file():
+        try:
+            runtime = CompatLayer(proton, Path()).required_runtime
+        except (KeyError, OSError, SyntaxError, ValueError):
+            pass
+        else:
+            if runtime.name != "host":
+                return runtime.machine == platform.machine()
+    if proton.name in {
+        ProtonVersion.GELatest.value,
+        ProtonVersion.UMULatest.value,
+    }:
+        return True
+    return _matches_host_arch(proton.name)
 
 
 class ProtonVersion(Enum):
@@ -217,6 +257,8 @@ def _fetch_patch(session_pools: SessionPools) -> bytes:
     for release in releases:
         if not release["name"].endswith("cbor"):
             continue
+        if not _matches_host_arch(release["name"]):
+            continue
         if release["name"].startswith(os.environ["PROTONPATH"]):
             durl = release["browser_download_url"]
             break
@@ -258,8 +300,8 @@ def _fetch_releases(
 ) -> tuple[tuple[str, str], tuple[str, str]] | tuple[()]:
     """Fetch the latest releases from the Github API."""
     resp: BaseHTTPResponse
-    digest_asset: tuple[str, str]
-    proton_asset: tuple[str, str]
+    digest_asset: tuple[str, str] | None = None
+    proton_asset: tuple[str, str] | None = None
     assets: list[dict[str, Any]]
     _, http_pool = session_pools
     url: str = "https://api.github.com"
@@ -293,36 +335,21 @@ def _fetch_releases(
     ):
         return ()
 
-    # Releases can ship builds for multiple architectures side by side (e.g.
-    # GE-Proton11-1.tar.gz and GE-Proton11-1-aarch64.tar.gz). Restrict the
-    # search to assets matching the host architecture so the count below
-    # isn't inflated by a build we can't use anyway. umu_runtime.py only
-    # supports these architectures as a host today (anything else raises
-    # at import time), so the default (x86_64) build carries no suffix
-    # and every other supported architecture is called out explicitly here.
-    # Add an entry here if umu-launcher ever supports another host arch.
-    _NON_DEFAULT_ARCH_MARKERS = {"aarch64": "-aarch64"}
-    machine = platform.machine()
-    foreign_markers = tuple(
-        marker for arch, marker in _NON_DEFAULT_ARCH_MARKERS.items() if arch != machine
-    )
-    asset_count: int = 0
-    asset_max: int = 2
     for asset in assets:
-        if any(marker in asset["name"] for marker in foreign_markers):
+        if not _matches_host_arch(asset["name"]):
             continue
-        if asset["name"].endswith("sum"):
+        if digest_asset is None and asset["name"].endswith("sum"):
             digest_asset = (asset["name"], asset["browser_download_url"])
-            asset_count += 1
-        elif asset["name"].endswith(("tar.gz", "tar.xz")) and asset["name"].startswith(
-            ("UMU-Proton", "GE-Proton", "umu-scout")
+        elif (
+            proton_asset is None
+            and asset["name"].endswith(("tar.gz", "tar.xz"))
+            and asset["name"].startswith(("UMU-Proton", "GE-Proton", "umu-scout"))
         ):
             proton_asset = (asset["name"], asset["browser_download_url"])
-            asset_count += 1
-        if asset_count == asset_max:
+        if digest_asset is not None and proton_asset is not None:
             break
 
-    if asset_count != asset_max:
+    if digest_asset is None or proton_asset is None:
         log.warning("Failed to acquire release assets from '%s'", url)
         log.debug("'%s' returned: %s", url, assets)
         return ()
@@ -474,7 +501,11 @@ def _get_from_compat(
         try:
             latest: Path = max(
                 filter(
-                    lambda proton: proton.name.startswith(version), compat.glob("*")
+                    lambda proton: (
+                        proton.name.startswith(version)
+                        and _compat_matches_host_arch(proton)
+                    ),
+                    compat.glob("*"),
                 ),
                 key=lambda proton: [
                     int(text) if text.isdigit() else text.lower()

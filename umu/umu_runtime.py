@@ -476,7 +476,7 @@ def _update_umu_platform(
         with local.joinpath("VERSIONS.txt").open() as fd:
             text = fd.readlines()
         versions = _versions_dict(text)
-        local_ver = versions[name]
+        local_ver = versions[name.removesuffix("-arm64")]
         if _version_tuple(remote_ver) <= _version_tuple(local_ver):
             log.debug("Released file lock '%s'", lock)
             return
