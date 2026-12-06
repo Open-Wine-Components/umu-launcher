@@ -61,6 +61,9 @@ class ProtonVersion(Enum):
     UMUSniper = "umu-sniper"
     UMUSteamRT4 = "umu-steamrt4"
     UMUSteamRT4_arm64 = "umu-steamrt4-arm64"
+    # umu-runtime 4; umu-steamrt4 above is kept as an alias for it
+    UMUUmuRT4 = "umu-umurt4"
+    UMUUmuRT4_arm64 = "umu-umurt4-arm64"
     # Special case, non-invokable
     UMUHost = "umu-host"
 
@@ -125,6 +128,8 @@ def _get_umu_runtime_tool(env: dict[str, str], name: str) -> dict[str, str] | No
             ProtonVersion.UMUSniper.value,
             ProtonVersion.UMUSteamRT4.value,
             ProtonVersion.UMUSteamRT4_arm64.value,
+            ProtonVersion.UMUUmuRT4.value,
+            ProtonVersion.UMUUmuRT4_arm64.value,
             ProtonVersion.UMUHost.value,
         }
     ):

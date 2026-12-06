@@ -28,6 +28,68 @@ sys.path.append(str(Path(__file__).parent.parent))
 from umu import __main__, umu_proton, umu_run, umu_runtime, umu_util, vdf
 
 
+class TestRuntimeSource(unittest.TestCase):
+    """Where runtimes are downloaded from, and their archive names."""
+
+    def test_umurt_defaults(self):
+        """umu-runtime comes from Open-Wine-Components."""
+        with (
+            patch.object(umu_runtime, "UMU_RUNTIME_INDEX_URL", None),
+            patch.object(umu_runtime, "UMU_RUNTIME_FILES_URL", None),
+            patch.object(umu_runtime, "UMU_RUNTIME_ARCHIVE_PREFIX", None),
+        ):
+            for variant in ("umurt4", "umurt4-arm64"):
+                index_url, files_url, prefix = umu_runtime.runtime_source(variant)
+                self.assertIn("open-wine-components.github.io", index_url)
+                self.assertIn("github.com/Open-Wine-Components", files_url)
+                self.assertEqual(prefix, "UmuLinuxRuntime")
+
+    def test_steamrt_defaults(self):
+        """Valve's runtimes still come from Valve."""
+        with (
+            patch.object(umu_runtime, "UMU_RUNTIME_INDEX_URL", None),
+            patch.object(umu_runtime, "UMU_RUNTIME_FILES_URL", None),
+            patch.object(umu_runtime, "UMU_RUNTIME_ARCHIVE_PREFIX", None),
+        ):
+            for variant in ("steamrt2", "steamrt3", "steamrt4"):
+                index_url, files_url, prefix = umu_runtime.runtime_source(variant)
+                self.assertIn("repo.steampowered.com", index_url)
+                self.assertIn("repo.steampowered.com", files_url)
+                self.assertEqual(prefix, "SteamLinuxRuntime")
+
+    def test_overrides(self):
+        """UMU_RUNTIME_* override the defaults for every runtime."""
+        with (
+            patch.object(umu_runtime, "UMU_RUNTIME_INDEX_URL", "https://x/i"),
+            patch.object(umu_runtime, "UMU_RUNTIME_FILES_URL", "https://x/f/"),
+            patch.object(umu_runtime, "UMU_RUNTIME_ARCHIVE_PREFIX", "P"),
+        ):
+            self.assertEqual(
+                umu_runtime.runtime_source("umurt4"), ("https://x/i", "https://x/f", "P")
+            )
+
+    def test_archive_names(self):
+        """Archive names match the published files."""
+        name = umu_runtime.runtime_archive_name
+        self.assertEqual(name("umurt4", "UmuLinuxRuntime"), "UmuLinuxRuntime_4.tar.xz")
+        self.assertEqual(
+            name("umurt4-arm64", "UmuLinuxRuntime"), "UmuLinuxRuntime_4-arm64.tar.xz"
+        )
+        self.assertEqual(
+            name("steamrt4-arm64", "SteamLinuxRuntime"),
+            "SteamLinuxRuntime_4-arm64.tar.xz",
+        )
+        self.assertEqual(
+            name("sniper", "SteamLinuxRuntime"), "SteamLinuxRuntime_sniper.tar.xz"
+        )
+
+    def test_steamrt4_appids_are_umurt4(self):
+        """Proton's steamrt4 appids resolve to umu-runtime."""
+        self.assertEqual(umu_runtime.RUNTIME_VERSIONS["4183110"].name, "umurt4")
+        self.assertEqual(umu_runtime.RUNTIME_VERSIONS["4185400"].name, "umurt4-arm64")
+        self.assertEqual(umu_runtime.RUNTIME_VERSIONS["1628350"].variant, "steamrt3")
+
+
 class TestGameLauncher(unittest.TestCase):
     """Test suite for umu-launcher."""
 
@@ -387,7 +449,7 @@ class TestGameLauncher(unittest.TestCase):
         """
         result = None
         mock_container_runtimes = (
-            ("steamrt4", "steamrt4", "4183110"),
+            ("umurt4", "umurt4", "4183110"),
             ("sniper", "steamrt3", "1628350"),
             ("soldier", "steamrt2", "1391110"),
         )
@@ -424,7 +486,7 @@ class TestGameLauncher(unittest.TestCase):
         """
         result = None
         mock_container_runtimes = (
-            ("steamrt4", "steamrt4", "4183110"),
+            ("umurt4", "umurt4", "4183110"),
             ("sniper", "steamrt3", "1628350"),
             ("soldier", "steamrt2", "1391110"),
         )
@@ -529,11 +591,11 @@ class TestGameLauncher(unittest.TestCase):
                     setup_calls,
                     [
                         (
-                            self.test_local_share_parent / "steamrt4",
-                            ("steamrt4", "steamrt4", "4183110"),
+                            self.test_local_share_parent / "umurt4",
+                            ("umurt4", "umurt4", "4183110"),
                         )
                     ],
-                    f"Expected {name} to set up steamrt4 from toolmanifest.vdf",
+                    f"Expected {name} to set up umurt4 from toolmanifest.vdf",
                 )
 
     def test_resolve_umu_version(self):
@@ -545,7 +607,7 @@ class TestGameLauncher(unittest.TestCase):
         """
         result = None
         mock_container_runtimes = (
-            ("steamrt4", "steamrt4", "4183110"),
+            ("umurt4", "umurt4", "4183110"),
             ("sniper", "steamrt3", "1628350"),
             ("soldier", "steamrt2", "1391110"),
         )

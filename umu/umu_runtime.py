@@ -21,6 +21,7 @@ from umu.umu_consts import (
     UMU_CACHE,
     UMU_LOCAL,
     UMU_RUNTIME_ARCHIVE_PREFIX,
+    UMU_RUNTIME_SOURCES,
     UMU_RUNTIME_FILES_URL,
     UMU_RUNTIME_INDEX_URL,
     FileLock,
@@ -42,6 +43,37 @@ from umu.umu_util import (
 RuntimeVersion = tuple[str, str, str]
 
 SessionPools = tuple[ThreadPoolExecutor, PoolManager]
+
+
+def runtime_source(variant: str) -> tuple[str, str, str]:
+    """Return the index URL, files URL and archive prefix for a variant.
+
+    umu-runtime (umurt*) and Valve's runtimes (steamrt*) have different
+    defaults; UMU_RUNTIME_INDEX_URL, UMU_RUNTIME_FILES_URL and
+    UMU_RUNTIME_ARCHIVE_PREFIX override them.
+    """
+    family = "umurt" if variant.startswith("umurt") else "steamrt"
+    index_url, files_url, prefix = UMU_RUNTIME_SOURCES[family]
+    return (
+        UMU_RUNTIME_INDEX_URL or index_url,
+        (UMU_RUNTIME_FILES_URL or files_url).rstrip("/"),
+        UMU_RUNTIME_ARCHIVE_PREFIX or prefix,
+    )
+
+
+def runtime_archive_name(codename: str, prefix: str) -> str:
+    """Return the archive name, e.g. UmuLinuxRuntime_4-arm64.tar.xz.
+
+    Numbered runtimes (umurt4, steamrt4-arm64) use their number; named ones
+    (sniper, soldier) their name, as on Valve's server.
+    """
+    base = codename.removesuffix("-arm64")
+    arch = codename[len(base):]
+    for family in ("umurt", "steamrt"):
+        number = base.removeprefix(family)
+        if base.startswith(family) and number.isdigit():
+            return f"{prefix}_{number}{arch}.tar.xz"
+    return f"{prefix}_{codename}.tar.xz"
 
 
 def create_shim(file_path: Path):
@@ -86,17 +118,12 @@ def _install_umu(
     ret: int = 0  # Exit code from zenity
     thread_pool, http_pool = session_pools
     codename, variant, _ = runtime_ver
-    base_url: str = UMU_RUNTIME_FILES_URL.format(
+    _, files_url, prefix = runtime_source(variant)
+    base_url: str = files_url.format(
         variant=variant.removesuffix("-arm64"), version=version
     )
     host: str = urlsplit(base_url).netloc
-
-    if codename.removeprefix("steamrt").removesuffix("-arm64").isdigit():
-        archive = (
-            f"{UMU_RUNTIME_ARCHIVE_PREFIX}_{codename.removeprefix('steamrt')}.tar.xz"
-        )
-    else:
-        archive = f"{UMU_RUNTIME_ARCHIVE_PREFIX}_{codename}.tar.xz"
+    archive = runtime_archive_name(codename, prefix)
     parts = tmp.joinpath(f"{archive}.parts")
 
     log.debug("Using endpoint '%s' for requests", base_url)
@@ -285,7 +312,8 @@ def setup_umu(
 
     _, http_pool = session_pools
     codename, variant, _ = runtime_ver
-    url: str = UMU_RUNTIME_INDEX_URL.format(variant=variant.removesuffix("-arm64"))
+    index_url, _, _ = runtime_source(variant)
+    url: str = index_url.format(variant=variant.removesuffix("-arm64"))
     host: str = urlsplit(url).netloc
     log.debug("Sending request to '%s' for the latest runtime version...", url)
     resp = http_pool.request(HTTPMethod.GET.value, url)
@@ -533,8 +561,10 @@ RUNTIME_VERSIONS = {
 RUNTIME_VERSIONS.update({
     "1391110": UmuRuntime("soldier",        "steamrt2",       "1391110", "x86_64"),
     "1628350": UmuRuntime("sniper",         "steamrt3",       "1628350", "x86_64"),
-    "4183110": UmuRuntime("steamrt4",       "steamrt4",       "4183110", "x86_64"),
-    "4185400": UmuRuntime("steamrt4-arm64", "steamrt4-arm64", "4185400", "aarch64"),
+    # Steam Linux Runtime 4 (steamrt4), as umu-runtime: Proton's
+    # require_tool_appid stays Valve's.
+    "4183110": UmuRuntime("umurt4",         "umurt4",         "4183110", "x86_64"),
+    "4185400": UmuRuntime("umurt4-arm64",   "umurt4-arm64",   "4185400", "aarch64"),
 })
 # fmt: on
 
@@ -548,6 +578,9 @@ else:
 
 
 RUNTIME_NAMES = {RUNTIME_VERSIONS[key].name: key for key in RUNTIME_VERSIONS}
+# Names from before umu-runtime replaced Valve's steamrt4, still accepted
+# (e.g. RUNTIMEPATH=steamrt4, PROTONPATH=umu-steamrt4).
+RUNTIME_NAMES.update({"steamrt4": "4183110", "steamrt4-arm64": "4185400"})
 
 
 class CompatLayer:
@@ -628,7 +661,12 @@ class CompatLayer:
     def launch_client(self) -> str | None:
         """Expose pv's launch-client path depending on the tool's container runtime."""
         if self.layer_name == "container-runtime":
-            return f"{self.tool_path}/pressure-vessel/bin/steam-runtime-launch-client"
+            pv_bin = Path(self.tool_path, "pressure-vessel", "bin")
+            # umu-runtime renames it; Valve's runtimes keep the Steam name.
+            for client in ("umu-runtime-launch-client", "steam-runtime-launch-client"):
+                if pv_bin.joinpath(client).is_file():
+                    return str(pv_bin.joinpath(client))
+            return str(pv_bin.joinpath("steam-runtime-launch-client"))
         if self.runtime:
             return self.runtime.launch_client
         return None

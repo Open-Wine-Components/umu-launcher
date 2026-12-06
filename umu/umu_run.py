@@ -398,7 +398,13 @@ def build_command(
             ) as proc:  # nosec B603
                 out, err = proc.communicate()
             bus_names = out.decode("utf-8").splitlines()
-            pfx_bus = "com.steampowered.App" + env["STEAM_COMPAT_APP_ID"]
+            # umu-runtime's pressure-vessel uses com.owc.umu.App<id>,
+            # Valve's com.steampowered.App<id>.
+            app_id = env["STEAM_COMPAT_APP_ID"]
+            buses = ("com.owc.umu.App" + app_id, "com.steampowered.App" + app_id)
+            pfx_bus = next(
+                (bus for bus in buses if f"--bus-name={bus}" in bus_names), buses[0]
+            )
             if f"--bus-name={pfx_bus}" in bus_names:
                 nsenter = (exe_path, f"--bus-name={pfx_bus}", "--")
                 env["PROTON_VERB"] = "runinprefix"
@@ -761,6 +767,7 @@ def resolve_runtime() -> UmuRuntime:
         "steamrt2": ProtonVersion.UMUSoldier.value,
         "steamrt3": ProtonVersion.UMUSniper.value,
         "steamrt4": ProtonVersion.UMUSteamRT4.value,
+        "umurt4": ProtonVersion.UMUUmuRT4.value,
     }
     if os.environ.get("RUNTIMEPATH") and (
         os.environ.get("UMU_NO_PROTON") or not os.environ.get("PROTONPATH")
@@ -772,14 +779,18 @@ def resolve_runtime() -> UmuRuntime:
         os.environ["PROTONPATH"] = ProtonVersion.UMULatest.value
 
     named_runtimes = {
-        RUNTIME_NAMES["steamrt4"]: {
+        RUNTIME_NAMES["umurt4"]: {
+            ProtonVersion.UMUUmuRT4.value,
             ProtonVersion.UMUSteamRT4.value,
             ProtonVersion.UMULatest.value,
             ProtonVersion.UMUProton.value,
             ProtonVersion.GEProton.value,
             ProtonVersion.GELatest.value,
         },
-        RUNTIME_NAMES["steamrt4-arm64"]: { ProtonVersion.UMUSteamRT4_arm64.value },
+        RUNTIME_NAMES["umurt4-arm64"]: {
+            ProtonVersion.UMUUmuRT4_arm64.value,
+            ProtonVersion.UMUSteamRT4_arm64.value,
+        },
         RUNTIME_NAMES["sniper"]: { ProtonVersion.UMUSniper.value },
         RUNTIME_NAMES["soldier"]: { ProtonVersion.UMUScout.value, ProtonVersion.UMUSoldier.value },
     }
@@ -967,7 +978,7 @@ def umu_run(args: Namespace | tuple[str, list[str]]) -> int:
 
         # FIXME: When UMU_NO_PROTON is set, but a compatibility tools has also been set,
         # either manually or automatically, run the required runtime tool of the requested tool.
-        # I.e. if set proton needs steamrt4-arm64, with UMU_NO_PROTON=1 run its required runtime.
+        # I.e. if set proton needs umurt4-arm64, with UMU_NO_PROTON=1 run its required runtime.
         if (
             os.environ.get("UMU_NO_PROTON") == "1"
             and Path(env["PROTONPATH"]).name != f"umu-{runtime_name}"
