@@ -102,6 +102,31 @@ class TestUmuAliases(unittest.TestCase):
         self.assertNotIn('"UMU_ZENITY": ""', source)
 
 
+class TestNsenterBusNames(unittest.TestCase):
+    """Bus names umu-launcher re-enters a running game through."""
+
+    def test_prefix_hash_first(self):
+        """The prefix hash comes first, then a numeric game id."""
+        env = {"STEAM_COMPAT_APP_ID": "abc123", "UMU_ID": "umu-1234"}
+        self.assertEqual(
+            umu_run.nsenter_bus_names(env),
+            (
+                "com.owc.umu.Appabc123",
+                "com.steampowered.Appabc123",
+                "com.owc.umu.App1234",
+                "com.steampowered.App1234",
+            ),
+        )
+
+    def test_non_numeric_game_id(self):
+        """protonfixes leaves non-numeric ids alone: only the hash."""
+        env = {"STEAM_COMPAT_APP_ID": "abc123", "UMU_ID": "umu-mygame"}
+        self.assertEqual(
+            umu_run.nsenter_bus_names(env),
+            ("com.owc.umu.Appabc123", "com.steampowered.Appabc123"),
+        )
+
+
 class TestRuntimeSource(unittest.TestCase):
     """Where runtimes are downloaded from, and their archive names."""
 

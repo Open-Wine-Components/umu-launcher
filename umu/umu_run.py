@@ -356,6 +356,26 @@ def enable_steam_game_drive(env: dict[str, str]) -> dict[str, str]:
     return env
 
 
+def nsenter_bus_names(env: dict[str, str]) -> tuple[str, ...]:
+    """Bus names a running game's launcher service may have, best first.
+
+    The service names itself after STEAM_COMPAT_APP_ID, which umu-launcher
+    sets to a hash of the prefix. protonfixes replaces it with the number of
+    a numeric GAMEID (umu-1234 -> 1234) before Proton starts the service, so
+    with Proton the name can also end in that number. umu-runtime's
+    pressure-vessel uses com.owc.umu.App<id>, Valve's com.steampowered.App<id>.
+    """
+    app_ids = [env["STEAM_COMPAT_APP_ID"]]
+    game_id = env.get("UMU_ID", "")
+    if match(r"^umu-\d+$", game_id):
+        app_ids.append(game_id.removeprefix("umu-"))
+    return tuple(
+        prefix + app_id
+        for app_id in app_ids
+        for prefix in ("com.owc.umu.App", "com.steampowered.App")
+    )
+
+
 def build_command(
     env: dict[str, str],
     layer: CompatLayer,
@@ -397,10 +417,7 @@ def build_command(
             ) as proc:  # nosec B603
                 out, err = proc.communicate()
             bus_names = out.decode("utf-8").splitlines()
-            # umu-runtime's pressure-vessel uses com.owc.umu.App<id>,
-            # Valve's com.steampowered.App<id>.
-            app_id = env["STEAM_COMPAT_APP_ID"]
-            buses = ("com.owc.umu.App" + app_id, "com.steampowered.App" + app_id)
+            buses = nsenter_bus_names(env)
             pfx_bus = next(
                 (bus for bus in buses if f"--bus-name={bus}" in bus_names), buses[0]
             )
