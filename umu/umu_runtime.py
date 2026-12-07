@@ -24,10 +24,10 @@ from umu.umu_consts import (
     UMU_CACHE,
     UMU_LOCAL,
     UMU_RUNTIME_ARCHIVE_PREFIX,
-    UMU_RUNTIME_SOURCES,
     UMU_RUNTIME_FILES_URL,
     UMU_RUNTIME_INDEX_URL,
     UMU_RUNTIME_MIRRORS,
+    UMU_RUNTIME_SOURCES,
     FileLock,
     HTTPMethod,
 )
@@ -168,9 +168,10 @@ def ranked_mirrors(variant: str, session_pools: SessionPools) -> list[str]:
             sorted(saved["mirrors"]) == sorted(mirrors)
             and time.time() - saved["time"] < MIRROR_RANKING_MAX_AGE
         ):
-            _ranked_mirrors[variant] = saved["mirrors"]
-            log.debug("Mirrors (saved order): %s", saved["mirrors"])
-            return saved["mirrors"]
+            order: list[str] = [str(m) for m in saved["mirrors"]]
+            _ranked_mirrors[variant] = order
+            log.debug("Mirrors (saved order): %s", order)
+            return order
     except (OSError, ValueError, KeyError, TypeError):
         pass
 
@@ -346,11 +347,9 @@ def _download_archive(
     log.info("%s: SHA256 is OK", archive)
 
     # Remove the .parts and BUILD_ID suffix
-    parts = parts.rename(
+    return parts.rename(
         parts.parent / parts.name.removesuffix(f".{buildid}.parts")
     )
-
-    return parts
 
 
 def _install_umu(
@@ -359,7 +358,6 @@ def _install_umu(
     version: str,
     session_pools: SessionPools
 ) -> None:
-    resp: BaseHTTPResponse
     UMU_CACHE.mkdir(parents=True, exist_ok=True)
     tmp: Path = get_tempdir()
     ret: int = 0  # Exit code from zenity

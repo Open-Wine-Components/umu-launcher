@@ -55,12 +55,12 @@ from umu.umu_runtime import (
 )
 from umu.umu_util import (
     apply_umu_aliases,
-    umu_alias_name,
     get_libc,
     get_library_paths,
     has_runtime_installed,
     has_umu_setup,
     is_installed_verb,
+    umu_alias_name,
     unix_flock,
     write_install_marker,
     xdisplay,
