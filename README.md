@@ -138,8 +138,8 @@ read.
 | `UMU_COMPAT_INSTALL_PATH` | `STEAM_COMPAT_INSTALL_PATH` | Game's install folder. Uses yours; defaults to the executable's folder. Made available in the container. |
 | `UMU_COMPAT_LIBRARY_PATHS` | `STEAM_COMPAT_LIBRARY_PATHS` | Game library folders to make available in the container. Adds the mount point of the install folder to yours. |
 | `UMU_COMPAT_MEDIA_PATH`, `UMU_COMPAT_TRANSCODED_MEDIA_PATH` | `STEAM_COMPAT_MEDIA_PATH`, `STEAM_COMPAT_TRANSCODED_MEDIA_PATH` | Passed to Proton (game video files). Under gamescope, also used to find the game's app id for gamescope. |
-| `UMU_GAME_ID` | `SteamGameId` | On the host: the game id gamescope knows the game by, in Steam's format (app id × 2³²); umu-launcher tags the game's windows with it (`STEAM_GAME`) in a gamescope session with multiple Xwaylands. Inside: replaced by the id from `GAMEID`. |
-| `UMU_MULTIPLE_XWAYLANDS` | `STEAM_MULTIPLE_XWAYLANDS` | `1`, in a gamescope session: gamescope runs several Xwaylands, as in Steam's game mode. umu-launcher then puts the game on the right display and tags its windows. |
+| `UMU_GAME_ID` | `SteamGameId` | On the host: the game id gamescope knows the game by, in Steam's format (app id × 2³²); when umu-launcher runs in a Flatpak in a gamescope session with multiple Xwaylands, it tags the game's windows with it (`STEAM_GAME`). Inside: replaced by the id from `GAMEID`. |
+| `UMU_MULTIPLE_XWAYLANDS` | `STEAM_MULTIPLE_XWAYLANDS` | `1`, in a gamescope session: gamescope runs several Xwaylands, as in Steam's game mode. umu-launcher then puts the game on the right display and, when it runs in a Flatpak, tags the game's windows. |
 | `UMU_FOSSILIZE_DUMP_PATH` | `STEAM_FOSSILIZE_DUMP_PATH` | Shader pipeline cache folder. Passed on; under gamescope, also used to find the app id. |
 | `UMU_ZENITY_COMMAND` | `STEAM_ZENITY` | zenity program the runtime uses for its error dialogs; empty to show none. Passed to the runtime. |
 | `UMU_COMPAT_CONFIG`, `UMU_COMPAT_FLAGS`, `UMU_COMPAT_FEX_CONFIG` and any other `UMU_COMPAT_<X>` | `STEAM_COMPAT_<X>` | Passed to the runtime and Proton, which read them. |
