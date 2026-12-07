@@ -116,25 +116,30 @@ MIRROR_RANKING_MAX_AGE: float = 24 * 60 * 60
 _ranked_mirrors: dict[str, list[str]] = {}
 
 
-def _probe_mirror(http_pool: PoolManager, url: str) -> float | None:
+def _probe_mirror(http_pool: PoolManager, url: str, tries: int = 2) -> float | None:
     """Return how long a mirror takes to answer for url, or None if it fails.
 
     A random query string makes Cloudflare pass the request to the bucket
     instead of answering from its cache, so the time reflects how far the
-    bucket is.
+    bucket is. The best of a few tries evens out network noise; the first
+    also pays for the TLS handshake.
     """
-    start = time.monotonic()
-    try:
-        resp = http_pool.request(
-            HTTPMethod.HEAD.value, f"{url}?probe={token_hex(8)}", retries=False
-        )
-    except HTTPError as e:
-        log.debug("Mirror probe failed: %s: %s", url, e)
-        return None
-    if resp.status != HTTPStatus.OK:
-        log.debug("Mirror probe: %s returned %s", url, resp.status)
-        return None
-    return time.monotonic() - start
+    best: float | None = None
+    for _ in range(tries):
+        start = time.monotonic()
+        try:
+            resp = http_pool.request(
+                HTTPMethod.HEAD.value, f"{url}?probe={token_hex(8)}", retries=False
+            )
+        except HTTPError as e:
+            log.debug("Mirror probe failed: %s: %s", url, e)
+            return None
+        if resp.status != HTTPStatus.OK:
+            log.debug("Mirror probe: %s returned %s", url, resp.status)
+            return None
+        seconds = time.monotonic() - start
+        best = seconds if best is None else min(best, seconds)
+    return best
 
 
 def ranked_mirrors(variant: str, session_pools: SessionPools) -> list[str]:
