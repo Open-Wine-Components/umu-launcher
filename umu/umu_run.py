@@ -836,6 +836,11 @@ def umu_run(args: Namespace | tuple[str, list[str]]) -> int:
 
     See umu(1) for details on other configuration options.
     """
+    # PYTHON_GIL is for umu-run's own interpreter, which read it at startup.
+    # Proton runs on the runtime's Python, and one without free-threading
+    # refuses to start at all with PYTHON_GIL=0.
+    os.environ.pop("PYTHON_GIL", None)
+
     env: dict[str, str] = {
         "WINEPREFIX": "",
         "GAMEID": "",
