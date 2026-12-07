@@ -478,6 +478,10 @@ def build_command(
             if bus:
                 nsenter = (exe_path, f"--bus-name={bus}", "--")
                 env["PROTON_VERB"] = "runinprefix"
+                # run_in_steammode() reads os.environ: the program runs in
+                # another umu-run's container, so there is no pv-adverb of
+                # ours whose windows to track (the other umu-run tags them)
+                os.environ["PROTON_VERB"] = "runinprefix"
                 log.info("Re-entering container through bus '%s'", bus)
                 break
             log.info(
@@ -663,30 +667,38 @@ def get_steam_appid(env: MutableMapping) -> int:
     return steam_appid
 
 
-def _get_pstree_root_pid(env: MutableMapping) -> int:
+def _get_pstree_root_pid(env: MutableMapping, timeout: float = 60) -> int | None:
+    """Return the PID of our pv-adverb, whose descendants create game windows.
+
+    Gives up after timeout seconds (e.g. when the container failed to start)
+    instead of searching forever.
+    """
     # https://gitlab.steamos.cloud/steamrt/steam-runtime-tools/-/raw/main/pressure-vessel/adverb.1.md
     target = "pv-adverb"
+    inv_id = f"UMU_INVOCATION_ID={env['UMU_INVOCATION_ID']}".encode()
+    deadline = time.monotonic() + timeout
 
-    # Find a target process where it's descendents create game windows
-    # and return its PID
-    while True:
-        st: dict[str, str] = {}
+    while time.monotonic() < deadline:
         for pid in _get_pids():
             try:
                 # https://docs.kernel.org/filesystems/proc.html#id10
                 path = Path(f"/proc/{pid}/status")
+                st: dict[str, str] = {}
                 with path.open(mode="r", encoding="utf-8") as file:
                     for line in file:
                         key, val = line.split(":", 1)
                         st[key] = val.strip()
-                if st["Name"] != target:
+                if st.get("Name") != target:
                     continue
                 # Ensure the target process is related to the game
-                inv_id = f"UMU_INVOCATION_ID={env['UMU_INVOCATION_ID']}".encode()
                 if inv_id in Path(f"/proc/{pid}/environ").read_bytes():
                     return int(pid)
-            except (FileNotFoundError, ProcessLookupError, ValueError):
+            except (FileNotFoundError, PermissionError, ProcessLookupError, ValueError):
                 continue
+        time.sleep(0.1)
+
+    log.warning("No pv-adverb for this game after %ss: not tracking its windows", timeout)
+    return None
 
 
 def monitor_windows(d_secondary: display.Display, pid: int) -> None:
@@ -725,6 +737,12 @@ def monitor_windows(d_secondary: display.Display, pid: int) -> None:
             set_steam_game_property(d_secondary, diff, steam_appid)
 
 
+def _monitor_game_windows(d_secondary: display.Display) -> None:
+    """Find our pv-adverb, then tag the windows its descendants create."""
+    if (root_pid := _get_pstree_root_pid(os.environ)) is not None:
+        monitor_windows(d_secondary, root_pid)
+
+
 def run_in_steammode(proc: Popen) -> int:
     """Set properties on gamescope windows when running in steam mode.
 
@@ -754,10 +772,10 @@ def run_in_steammode(proc: Popen) -> int:
                     event_mask=X.SubstructureNotifyMask
                 )
 
-                # Monitor for new windows for the DISPLAY associated with game
+                # Monitor for new windows for the DISPLAY associated with game,
+                # in the background: finding our pv-adverb can take a while
                 window_thread = threading.Thread(
-                    target=monitor_windows,
-                    args=(d_secondary, _get_pstree_root_pid(os.environ)),
+                    target=_monitor_game_windows, args=(d_secondary,)
                 )
                 window_thread.daemon = True
                 window_thread.start()

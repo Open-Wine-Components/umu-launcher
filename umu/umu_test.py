@@ -175,6 +175,53 @@ class TestFindContainerBus(unittest.TestCase):
         self.assertEqual(asked, [])
 
 
+class TestSteamModeReentry(unittest.TestCase):
+    """Re-entering a container in gamescope's steam mode."""
+
+    def test_pstree_root_pid_gives_up(self):
+        """No pv-adverb with our invocation id: give up, don't loop forever."""
+        with (
+            patch.object(umu_run, "_get_pids", return_value=iter(())),
+            patch.object(umu_run.time, "sleep"),
+        ):
+            pid = umu_run._get_pstree_root_pid({"UMU_INVOCATION_ID": "x"}, timeout=0.05)
+        self.assertIsNone(pid)
+
+    def test_no_window_monitor_without_pv_adverb(self):
+        """Without our pv-adverb, windows aren't monitored."""
+        with (
+            patch.object(umu_run, "_get_pstree_root_pid", return_value=None),
+            patch.object(umu_run, "monitor_windows") as monitor,
+        ):
+            umu_run._monitor_game_windows(MagicMock())
+        monitor.assert_not_called()
+
+    def test_reentry_sets_verb_for_steam_mode(self):
+        """Re-entering sets runinprefix in os.environ, which steam mode reads."""
+        env = {
+            "UMU_CONTAINER_NSENTER": "1",
+            "STEAM_COMPAT_APP_ID": "abc123",
+            "STEAM_COMPAT_DATA_PATH": "/pfx",
+            "PROTON_VERB": "waitforexitandrun",
+            "EXE": "/game/mod.exe",
+        }
+        layer = MagicMock()
+        layer.launch_client = "/usr/bin/true"
+        layer.is_proton = True
+        layer.command.return_value = ("proton", "runinprefix")
+        proc = MagicMock()
+        proc.communicate.return_value = (b"--bus-name=com.owc.umu.Appabc123\n", b"")
+        proc.__enter__.return_value = proc
+        with (
+            patch.object(umu_run, "Popen", return_value=proc),
+            patch.dict(os.environ, {"PROTON_VERB": "waitforexitandrun"}),
+        ):
+            command = umu_run.build_command(env, layer)
+            self.assertEqual(os.environ["PROTON_VERB"], "runinprefix")
+        self.assertIn("--bus-name=com.owc.umu.Appabc123", command)
+        self.assertEqual(env["PROTON_VERB"], "runinprefix")
+
+
 class TestRuntimeSource(unittest.TestCase):
     """Where runtimes are downloaded from, and their archive names."""
 
