@@ -60,6 +60,13 @@ finish-args:
   - --talk-name=org.kde.StatusNotifierWatcher
   # Required for bwrap to work
   - --talk-name=org.freedesktop.portal.Background
+  # UMU_CONTAINER_NSENTER: the game's launcher service owns
+  # com.owc.umu.App<id> on the session bus (umu-runtime), and a second
+  # umu-run talks to it to re-enter the container. (Valve's runtimes use
+  # com.steampowered.App<id>; flatpak can't grant that without also granting
+  # Steam's own com.steampowered.* services, so it's left out.)
+  - --own-name=com.owc.umu.*
+  - --talk-name=com.owc.umu.*
   # --- Steam ---
   # Pressure Vessel
   # See https://github.com/flathub/com.valvesoftware.Steam/commit/0538256facdb0837c33232bc65a9195a8a5bc750
