@@ -227,6 +227,20 @@ class TestSteamModeReentry(unittest.TestCase):
         self.assertEqual(env["PROTON_VERB"], "runinprefix")
 
 
+class TestPythonGil(unittest.TestCase):
+    """PYTHON_GIL doesn't reach Proton."""
+
+    def test_python_gil_dropped(self):
+        """umu_run removes PYTHON_GIL before anything else runs."""
+        with (
+            patch.dict(os.environ, {"PYTHON_GIL": "0"}),
+            patch.object(umu_run.log, "info", side_effect=RuntimeError("stop")),
+        ):
+            with self.assertRaises(RuntimeError):
+                umu_run.umu_run(("winecfg", []))
+            self.assertNotIn("PYTHON_GIL", os.environ)
+
+
 class TestRuntimeMirrors(unittest.TestCase):
     """Choosing the closest umu-runtime mirror."""
 
