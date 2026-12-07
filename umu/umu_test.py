@@ -210,7 +210,8 @@ class TestSteamModeReentry(unittest.TestCase):
             "EXE": "/game/mod.exe",
         }
         layer = MagicMock()
-        layer.launch_client = "/usr/bin/true"
+        # Any existing absolute path: it is resolved, and Popen is mocked
+        layer.launch_client = sys.executable
         layer.is_proton = True
         layer.command.return_value = ("proton", "runinprefix")
         proc = MagicMock()
