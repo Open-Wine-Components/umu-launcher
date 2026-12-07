@@ -19,7 +19,7 @@ from re import match
 from secrets import token_hex
 from shutil import which
 from socket import AF_INET, SOCK_DGRAM, socket
-from subprocess import PIPE, Popen  # nosec B404
+from subprocess import PIPE, Popen, TimeoutExpired  # nosec B404
 from tempfile import gettempdir
 from types import FrameType
 from typing import Any
@@ -356,24 +356,82 @@ def enable_steam_game_drive(env: dict[str, str]) -> dict[str, str]:
     return env
 
 
-def nsenter_bus_names(env: dict[str, str]) -> tuple[str, ...]:
-    """Bus names a running game's launcher service may have, best first.
+BUS_PREFIXES: tuple[str, ...] = ("com.owc.umu.App", "com.steampowered.App")
 
-    The service names itself after STEAM_COMPAT_APP_ID, which umu-launcher
-    sets to a hash of the prefix. protonfixes replaces it with the number of
-    a numeric GAMEID (umu-1234 -> 1234) before Proton starts the service, so
-    with Proton the name can also end in that number. umu-runtime's
-    pressure-vessel uses com.owc.umu.App<id>, Valve's com.steampowered.App<id>.
+
+def container_prefix(launch_client: str, bus: str) -> str | None:
+    """Return the STEAM_COMPAT_DATA_PATH of the container behind a bus name.
+
+    Runs printenv in that container: launch-client gives the command the
+    launcher service's environment, not ours.
     """
-    app_ids = [env["STEAM_COMPAT_APP_ID"]]
+    try:
+        with Popen(  # nosec B603
+            [launch_client, f"--bus-name={bus}", "--", "printenv", "STEAM_COMPAT_DATA_PATH"],
+            stdout=PIPE,
+            stderr=PIPE,
+        ) as proc:
+            try:
+                out, _ = proc.communicate(timeout=10)
+            except TimeoutExpired:
+                proc.kill()
+                proc.communicate()
+                log.debug("Timed out asking %s for its prefix", bus)
+                return None
+    except OSError as e:
+        log.debug("Could not ask %s for its prefix: %s", bus, e)
+        return None
+    if proc.returncode != 0:
+        return None
+    return out.decode("utf-8").strip() or None
+
+
+def find_container_bus(
+    launch_client: str, env: dict[str, str], listed: list[str]
+) -> str | None:
+    """Find the running container that uses our prefix, by its bus name.
+
+    The launcher service names itself <prefix>App<STEAM_COMPAT_APP_ID>.
+    umu-launcher sets that id to a hash of the prefix, so that name is ours
+    if it is running. But protonfixes replaces the id with the number of a
+    numeric GAMEID before Proton starts the service, and a second program
+    for the same game (a mod tool, a launcher) may have a different GAMEID.
+    So otherwise ask each running service for its prefix and take the one
+    that matches.
+    """
+    running = [
+        line.removeprefix("--bus-name=")
+        for line in listed
+        if line.startswith("--bus-name=")
+    ]
+    running = [
+        bus
+        for bus in running
+        if bus.startswith(BUS_PREFIXES) and ".Instance" not in bus
+    ]
+
+    app_id = env["STEAM_COMPAT_APP_ID"]
+    for prefix in BUS_PREFIXES:
+        if prefix + app_id in running:
+            return prefix + app_id
+
+    # Ask the most likely one first: the number of a numeric GAMEID
     game_id = env.get("UMU_ID", "")
-    if match(r"^umu-\d+$", game_id):
-        app_ids.append(game_id.removeprefix("umu-"))
-    return tuple(
-        prefix + app_id
-        for app_id in app_ids
-        for prefix in ("com.owc.umu.App", "com.steampowered.App")
-    )
+    number = game_id.removeprefix("umu-") if match(r"^umu-\d+$", game_id) else None
+    def app_id_of(bus: str) -> str:
+        for prefix in BUS_PREFIXES:
+            bus = bus.removeprefix(prefix)
+        return bus
+
+    running.sort(key=lambda bus: app_id_of(bus) != number)
+
+    ours = os.path.realpath(env["STEAM_COMPAT_DATA_PATH"])
+    for bus in running:
+        theirs = container_prefix(launch_client, bus)
+        log.debug("Container %s uses prefix %s", bus, theirs)
+        if theirs and os.path.realpath(theirs) == ours:
+            return bus
+    return None
 
 
 def build_command(
@@ -416,17 +474,17 @@ def build_command(
                 [exe_path, "--list"], stdout=PIPE, stderr=PIPE
             ) as proc:  # nosec B603
                 out, err = proc.communicate()
-            bus_names = out.decode("utf-8").splitlines()
-            buses = nsenter_bus_names(env)
-            pfx_bus = next(
-                (bus for bus in buses if f"--bus-name={bus}" in bus_names), buses[0]
-            )
-            if f"--bus-name={pfx_bus}" in bus_names:
-                nsenter = (exe_path, f"--bus-name={pfx_bus}", "--")
+            bus = find_container_bus(exe_path, env, out.decode("utf-8").splitlines())
+            if bus:
+                nsenter = (exe_path, f"--bus-name={bus}", "--")
                 env["PROTON_VERB"] = "runinprefix"
-                log.info("Re-entering container through bus '%s'", pfx_bus)
+                log.info("Re-entering container through bus '%s'", bus)
                 break
-            log.info("Failed to find bus name %s (retry %s)", pfx_bus, trial + 1)
+            log.info(
+                "No running container for prefix %s (retry %s)",
+                env["STEAM_COMPAT_DATA_PATH"],
+                trial + 1,
+            )
             time.sleep(1)
 
     is_nsenter: bool = bool(nsenter)
