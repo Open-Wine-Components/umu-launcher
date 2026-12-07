@@ -102,29 +102,77 @@ class TestUmuAliases(unittest.TestCase):
         self.assertNotIn('"UMU_ZENITY": ""', source)
 
 
-class TestNsenterBusNames(unittest.TestCase):
-    """Bus names umu-launcher re-enters a running game through."""
+class TestFindContainerBus(unittest.TestCase):
+    """Re-entering the running container that uses our prefix."""
 
-    def test_prefix_hash_first(self):
-        """The prefix hash comes first, then a numeric game id."""
-        env = {"STEAM_COMPAT_APP_ID": "abc123", "UMU_ID": "umu-1234"}
-        self.assertEqual(
-            umu_run.nsenter_bus_names(env),
-            (
-                "com.owc.umu.Appabc123",
-                "com.steampowered.Appabc123",
-                "com.owc.umu.App1234",
-                "com.steampowered.App1234",
-            ),
-        )
+    env = {
+        "STEAM_COMPAT_APP_ID": "abc123",
+        "STEAM_COMPAT_DATA_PATH": "/games/pfx1",
+        "UMU_ID": "umu-1234",
+    }
 
-    def test_non_numeric_game_id(self):
-        """protonfixes leaves non-numeric ids alone: only the hash."""
-        env = {"STEAM_COMPAT_APP_ID": "abc123", "UMU_ID": "umu-mygame"}
-        self.assertEqual(
-            umu_run.nsenter_bus_names(env),
-            ("com.owc.umu.Appabc123", "com.steampowered.Appabc123"),
+    def find(self, listed, prefixes, env=None):
+        asked = []
+
+        def fake_prefix(_client, bus):
+            asked.append(bus)
+            return prefixes.get(bus)
+
+        with patch.object(umu_run, "container_prefix", side_effect=fake_prefix):
+            bus = umu_run.find_container_bus(
+                "launch-client", env or self.env, [f"--bus-name={b}" for b in listed]
+            )
+        return bus, asked
+
+    def test_hash_name_needs_no_check(self):
+        """The prefix-hash name is ours without asking."""
+        bus, asked = self.find(["com.owc.umu.App1234", "com.owc.umu.Appabc123"], {})
+        self.assertEqual(bus, "com.owc.umu.Appabc123")
+        self.assertEqual(asked, [])
+
+    def test_valve_runtime_hash_name(self):
+        """Valve's runtime uses com.steampowered.App<id>."""
+        bus, _ = self.find(["com.steampowered.Appabc123"], {})
+        self.assertEqual(bus, "com.steampowered.Appabc123")
+
+    def test_same_game_two_prefixes(self):
+        """The same numeric game in another prefix is not ours."""
+        bus, _ = self.find(
+            ["com.owc.umu.App1234"], {"com.owc.umu.App1234": "/games/pfx2"}
         )
+        self.assertIsNone(bus)
+
+    def test_mod_tool_with_other_game_id(self):
+        """A program with a different GAMEID still finds the game's container."""
+        env = dict(self.env, UMU_ID="umu-default")
+        bus, _ = self.find(
+            ["com.owc.umu.App999", "com.owc.umu.App1234"],
+            {"com.owc.umu.App999": "/games/other", "com.owc.umu.App1234": "/games/pfx1"},
+            env,
+        )
+        self.assertEqual(bus, "com.owc.umu.App1234")
+
+    def test_numeric_game_id_asked_first(self):
+        """The number of a numeric GAMEID is the most likely, so ask it first."""
+        bus, asked = self.find(
+            ["com.owc.umu.App999", "com.owc.umu.App1234"],
+            {"com.owc.umu.App1234": "/games/pfx1"},
+        )
+        self.assertEqual(bus, "com.owc.umu.App1234")
+        self.assertEqual(asked, ["com.owc.umu.App1234"])
+
+    def test_ignores_other_names(self):
+        """Instance names and unrelated services are never asked."""
+        bus, asked = self.find(
+            [
+                "org.freedesktop.portal.Flatpak",
+                "com.owc.umu.App1234.Instance42",
+                "com.owc.umu.PressureVessel.LaunchAlongsideSteam",
+            ],
+            {},
+        )
+        self.assertIsNone(bus)
+        self.assertEqual(asked, [])
 
 
 class TestRuntimeSource(unittest.TestCase):
