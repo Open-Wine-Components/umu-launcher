@@ -54,6 +54,8 @@ from umu.umu_runtime import (
     setup_umu,
 )
 from umu.umu_util import (
+    apply_umu_aliases,
+    umu_alias_name,
     get_libc,
     get_library_paths,
     has_runtime_installed,
@@ -304,9 +306,6 @@ def set_env(
     # env["STEAM_COMPAT_APP_ID"] = f"{prefix_md5}_{proton_md5}"
     env["STEAM_COMPAT_APP_ID"] = f"{prefix_md5}"
     env["UMU_CONTAINER_NSENTER"] = os.environ.get("UMU_CONTAINER_NSENTER") or ""
-
-    # Zenity
-    env["UMU_ZENITY"] = os.environ.get("UMU_ZENITY") or ""
 
     # Game drive
     enable_steam_game_drive(env)
@@ -841,6 +840,9 @@ def umu_run(args: Namespace | tuple[str, list[str]]) -> int:
 
     See umu(1) for details on other configuration options.
     """
+    # Before anything reads a Steam name: UMU_COMPAT_* and friends.
+    apply_umu_aliases(os.environ)
+
     env: dict[str, str] = {
         "WINEPREFIX": "",
         "GAMEID": "",
@@ -863,7 +865,6 @@ def umu_run(args: Namespace | tuple[str, list[str]]) -> int:
         "STORE": "",
         "PROTON_VERB": "",
         "UMU_ID": "",
-        "UMU_ZENITY": "",
         "UMU_NO_RUNTIME": "",
         "UMU_RUNTIME_UPDATE": "",
         "UMU_NO_PROTON": "",
@@ -1050,6 +1051,10 @@ def umu_run(args: Namespace | tuple[str, list[str]]) -> int:
         for key, val in env.items():
             log.debug("%s=%s", key, val)
             os.environ[key] = val
+            # Keep the umu name equal to the Steam name we set, so both
+            # agree inside the runtime
+            if alias := umu_alias_name(key):
+                os.environ[alias] = val
 
     # Exit if the winetricks verb is already installed to avoid reapplying it
     if env["EXE"].endswith("winetricks") and is_installed_verb(

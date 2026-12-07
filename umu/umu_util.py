@@ -2,7 +2,7 @@ import errno
 import os
 import platform
 import sys
-from collections.abc import Generator
+from collections.abc import Generator, MutableMapping
 from contextlib import contextmanager, redirect_stdout
 from ctypes import CDLL, get_errno
 from ctypes.util import find_library
@@ -45,6 +45,49 @@ class Renameat2(IntFlag):
     # Requires Linux 3.18+
     RENAME_WHITEOUT = 4
 
+
+# umu names for the Steam interfaces umu-launcher, the runtime, Proton and
+# games read, so a launcher can use umu names only. Keep in sync with
+# _srt_setenv_apply_umu_aliases() in umu-runtime (docs/rebrand.md there),
+# which applies the same rules inside umu-runtime.
+UMU_ALIASES: dict[str, str] = {
+    "UMU_APP_ID": "SteamAppId",
+    "UMU_GAME_ID": "SteamGameId",
+    "UMU_ZENITY_COMMAND": "STEAM_ZENITY",
+    # Only umu-launcher reads these two (on the host).
+    "UMU_MULTIPLE_XWAYLANDS": "STEAM_MULTIPLE_XWAYLANDS",
+    "UMU_FOSSILIZE_DUMP_PATH": "STEAM_FOSSILIZE_DUMP_PATH",
+}
+UMU_ALIAS_PREFIXES: dict[str, str] = {"UMU_COMPAT_": "STEAM_COMPAT_"}
+
+
+def apply_umu_aliases(environ: MutableMapping[str, str]) -> None:
+    """Set each Steam name from its umu name, if the Steam name is unset.
+
+    A Steam name that is already set (e.g. by Steam itself) always wins, so
+    the official names keep working unchanged.
+    """
+    for alias, name in UMU_ALIASES.items():
+        if alias in environ and name not in environ:
+            environ[name] = environ[alias]
+    for key, value in list(environ.items()):
+        for prefix, steam_prefix in UMU_ALIAS_PREFIXES.items():
+            rest = key.removeprefix(prefix)
+            if rest and rest != key:
+                environ.setdefault(steam_prefix + rest, value)
+
+
+
+def umu_alias_name(name: str) -> str | None:
+    """Return the umu name of a Steam name, or None if it has none."""
+    for alias, steam_name in UMU_ALIASES.items():
+        if steam_name == name:
+            return alias
+    for prefix, steam_prefix in UMU_ALIAS_PREFIXES.items():
+        rest = name.removeprefix(steam_prefix)
+        if rest and rest != name:
+            return prefix + rest
+    return None
 
 @contextmanager
 def unix_flock(path: str):

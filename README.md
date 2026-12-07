@@ -84,6 +84,84 @@ Borderlands 3 from EGS store.
 3. In our umu unified database, we create a 'title' column, 'store' column, 'codename' column, 'umu-ID' column. We add a line for Borderlands 3 and fill in the details for each column.
 4. Now the launcher can search 'Catnip' and 'egs' as the codename and store in the database and correlate it with Borderlands 3 and umu-12345. It can then feed umu-12345 to the `umu-run` script.
 
+## Environment variables
+
+umu-launcher is configured entirely through environment variables. They fall
+into two groups:
+
+1. **umu-only variables**: umu-launcher's own settings. Steam has no
+   equivalent.
+2. **Steam interface variables**: the variables Steam sets for Proton, the
+   Steam Linux Runtime and games. Each has a umu name as well, so a launcher
+   (for example a fullscreen game-mode app running under gamescope) can use
+   umu names only. Valve's official names keep working unchanged.
+
+### umu-only variables
+
+| Variable | What it does |
+|---|---|
+| `GAMEID` | The game's id in the [umu-database](https://umu.openwinecomponents.org/), e.g. `umu-1091500`, used to apply protonfixes. Defaults to `umu-default` (no fixes). Also sets the game id Proton sees (`SteamAppId`/`SteamGameId`): the part after `umu-`, otherwise `0`. |
+| `STORE` | Store the game comes from (`egs`, `gog`, `amazon`, `battlenet`, `ea`, `humble`, `itchio`, `ubisoft`, `zoomplatform`; protonfixes has a folder for each), used with `GAMEID` to find fixes. Defaults to none. |
+| `WINEPREFIX` | Wine prefix to use. Defaults to `~/Games/$STORE` if `STORE` is set, otherwise `~/Games/umu/$GAMEID`. Must be an absolute path. |
+| `PROTONPATH` | Proton to use: a path, a folder name in `~/.local/share/Steam/compatibilitytools.d`, or a codename that umu-launcher downloads: `UMU-Proton` (default), `UMU-Latest`, `GE-Proton`, `GE-Latest`. Codenames for running without Proton: `umu-umurt4`, `umu-umurt4-arm64`, `umu-sniper`, `umu-soldier`, `umu-scout` (`umu-steamrt4` is an alias of `umu-umurt4`). |
+| `PROTON_VERB` | Proton verb, e.g. `run`, `waitforexitandrun` (default), `runinprefix`. Can also be given as the first argument. |
+| `UMU_NO_PROTON` | `1`: run a native Linux program in the runtime, without Proton. |
+| `RUNTIMEPATH` | With `UMU_NO_PROTON=1`: which runtime to use (`umurt4`, `sniper`, `soldier`, ...; `steamrt4` is an alias of `umurt4`). |
+| `UMU_RUNTIME_UPDATE` | `0`: don't check for runtime updates. |
+| `UMU_RUNTIME_INDEX_URL`, `UMU_RUNTIME_FILES_URL`, `UMU_RUNTIME_ARCHIVE_PREFIX` | Download the runtime from somewhere else. See `umu(1)`. |
+| `UMU_HTTP_TIMEOUT` | Timeout of each download request, in seconds. Default `5`; `0` for none. |
+| `UMU_HTTP_RETRIES` | Retries for failed downloads. Default `3`; `0` for none. |
+| `UMU_FOLDERS_PATH` | Base folder for umu's files (`umu/` and `Steam/compatibilitytools.d/` inside it) instead of `$XDG_DATA_HOME`. |
+| `UMU_CONTAINER_NSENTER` | `1`: if the same prefix is already running, start the program inside that running container instead of a new one. |
+| `UMU_ZENITY` | `1`: show download progress with zenity. (Not to be confused with `UMU_ZENITY_COMMAND` below.) |
+| `UMU_LOG` | `1` or `debug`: debug output from umu-launcher. |
+| `UMU_NO_RUNTIME` | Passed on unchanged; current umu-launcher no longer acts on it. |
+| `https_proxy` | Proxy for downloads. |
+
+Read for detection only: `XDG_CURRENT_DESKTOP`/`XDG_SESSION_DESKTOP`
+(`gamescope` turns on gamescope handling), `container=flatpak` and
+`HOST_XDG_DATA_HOME` (running as a Flatpak).
+
+Set by umu-launcher for Proton and protonfixes (don't set them yourself):
+`UMU_ID` (from `GAMEID`), `UMU_INVOCATION_ID`, `UMU_STEAM_GAME_ID` (the host's
+`SteamGameId`, see below).
+
+### Steam interface variables and their umu names
+
+Set either name. If both are set, the Steam name wins, so a value Steam
+sets is never changed. umu-launcher passes both names on with the same
+value, so programs in the runtime see the same value whichever name they
+read.
+
+| umu name | Steam name | What umu-launcher does with it |
+|---|---|---|
+| `UMU_COMPAT_INSTALL_PATH` | `STEAM_COMPAT_INSTALL_PATH` | Game's install folder. Uses yours; defaults to the executable's folder. Made available in the container. |
+| `UMU_COMPAT_LIBRARY_PATHS` | `STEAM_COMPAT_LIBRARY_PATHS` | Game library folders to make available in the container. Adds the mount point of the install folder to yours. |
+| `UMU_COMPAT_MEDIA_PATH`, `UMU_COMPAT_TRANSCODED_MEDIA_PATH` | `STEAM_COMPAT_MEDIA_PATH`, `STEAM_COMPAT_TRANSCODED_MEDIA_PATH` | Passed to Proton (game video files). Under gamescope, also used to find the game's app id for gamescope. |
+| `UMU_GAME_ID` | `SteamGameId` | On the host: the game id gamescope knows the game by, in Steam's format (app id × 2³²); umu-launcher tags the game's windows with it (`STEAM_GAME`) in a gamescope session with multiple Xwaylands. Inside: replaced by the id from `GAMEID`. |
+| `UMU_MULTIPLE_XWAYLANDS` | `STEAM_MULTIPLE_XWAYLANDS` | `1`, in a gamescope session: gamescope runs several Xwaylands, as in Steam's game mode. umu-launcher then puts the game on the right display and tags its windows. |
+| `UMU_FOSSILIZE_DUMP_PATH` | `STEAM_FOSSILIZE_DUMP_PATH` | Shader pipeline cache folder. Passed on; under gamescope, also used to find the app id. |
+| `UMU_ZENITY_COMMAND` | `STEAM_ZENITY` | zenity program the runtime uses for its error dialogs; empty to show none. Passed to the runtime. |
+| `UMU_COMPAT_CONFIG`, `UMU_COMPAT_FLAGS`, `UMU_COMPAT_FEX_CONFIG` and any other `UMU_COMPAT_<X>` | `STEAM_COMPAT_<X>` | Passed to the runtime and Proton, which read them. |
+| `UMU_COMPAT_DATA_PATH` | `STEAM_COMPAT_DATA_PATH` | **Set by umu-launcher** to `WINEPREFIX`. Use `WINEPREFIX` to choose it. |
+| `UMU_APP_ID` | `SteamAppId` | **Set by umu-launcher** from `GAMEID`. |
+| `UMU_COMPAT_APP_ID` | `STEAM_COMPAT_APP_ID` | **Set by umu-launcher** (an id derived from the prefix). |
+| `UMU_COMPAT_SHADER_PATH` | `STEAM_COMPAT_SHADER_PATH` | **Set by umu-launcher** to `$WINEPREFIX/shadercache`. |
+| `UMU_COMPAT_TOOL_PATHS`, `UMU_COMPAT_MOUNTS` | `STEAM_COMPAT_TOOL_PATHS`, `STEAM_COMPAT_MOUNTS` | **Set by umu-launcher** to Proton's and the runtime's folders. |
+| `UMU_COMPAT_CLIENT_INSTALL_PATH` | `STEAM_COMPAT_CLIENT_INSTALL_PATH` | **Set by umu-launcher** to empty: there is no Steam client install (Proton uses it to link Steam's files into the prefix). |
+| `UMU_COMPAT_LAUNCHER_SERVICE` | `STEAM_COMPAT_LAUNCHER_SERVICE` | **Set by umu-launcher** when `UMU_CONTAINER_NSENTER=1`. |
+
+The runtime (umu-runtime, used for Proton's Steam Linux Runtime 4) renamed
+some of its own settings and accepts both names: `UMU_RUNTIME_<X>` or
+`STEAM_RUNTIME_<X>` (e.g. `UMU_RUNTIME_LIBRARY_PATH`, set by umu-launcher),
+and `UMU_LINUX_RUNTIME_<X>` or `STEAM_LINUX_RUNTIME_<X>` (e.g.
+`UMU_LINUX_RUNTIME_VERBOSE=1`, `UMU_LINUX_RUNTIME_LOG=1`). The runtime also
+applies the `UMU_COMPAT_<X>`, `UMU_APP_ID`, `UMU_GAME_ID` and
+`UMU_ZENITY_COMMAND` aliases itself, so they also work for launchers that
+start it without umu-launcher. (`UMU_MULTIPLE_XWAYLANDS` and
+`UMU_FOSSILIZE_DUMP_PATH` only matter to umu-launcher, which reads them on
+the host.)
+
 ## Reporting issues
 
 When reporting issues for games that fail to run, be sure to attach a log with your issue report. To acquire a log from umu, add `UMU_LOG=1` to your environment variables for verbose logging. Furthermore, you can use `PROTON_LOG=1` for proton to create a verbose log in your `$HOME` directory. The log will be named `steam-<appid>.log`, where `<appid>` will be `default` if you haven't set a `GAMEID` or a number, depending on what you have set for `GAMEID`.

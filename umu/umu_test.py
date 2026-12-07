@@ -28,6 +28,80 @@ sys.path.append(str(Path(__file__).parent.parent))
 from umu import __main__, umu_proton, umu_run, umu_runtime, umu_util, vdf
 
 
+class TestUmuAliases(unittest.TestCase):
+    """umu names for Steam's interfaces."""
+
+    def test_umu_names_set_steam_names(self):
+        """Each umu name sets its Steam name."""
+        environ = {
+            "UMU_COMPAT_DATA_PATH": "/pfx",
+            "UMU_COMPAT_INSTALL_PATH": "/game",
+            "UMU_COMPAT_LIBRARY_PATHS": "/mnt/games",
+            "UMU_APP_ID": "123",
+            "UMU_GAME_ID": "456",
+            "UMU_ZENITY_COMMAND": "zenity",
+            "UMU_MULTIPLE_XWAYLANDS": "1",
+            "UMU_FOSSILIZE_DUMP_PATH": "/cache/fozpipelinesv6",
+        }
+        umu_util.apply_umu_aliases(environ)
+        self.assertEqual(environ["STEAM_COMPAT_DATA_PATH"], "/pfx")
+        self.assertEqual(environ["STEAM_COMPAT_INSTALL_PATH"], "/game")
+        self.assertEqual(environ["STEAM_COMPAT_LIBRARY_PATHS"], "/mnt/games")
+        self.assertEqual(environ["SteamAppId"], "123")
+        self.assertEqual(environ["SteamGameId"], "456")
+        self.assertEqual(environ["STEAM_ZENITY"], "zenity")
+        self.assertEqual(environ["STEAM_MULTIPLE_XWAYLANDS"], "1")
+        self.assertEqual(
+            environ["STEAM_FOSSILIZE_DUMP_PATH"], "/cache/fozpipelinesv6"
+        )
+
+    def test_steam_names_win(self):
+        """A Steam name that is already set is never overwritten."""
+        environ = {
+            "UMU_COMPAT_INSTALL_PATH": "/umu",
+            "STEAM_COMPAT_INSTALL_PATH": "/steam",
+            "UMU_GAME_ID": "1",
+            "SteamGameId": "2",
+            "UMU_MULTIPLE_XWAYLANDS": "0",
+            "STEAM_MULTIPLE_XWAYLANDS": "1",
+        }
+        umu_util.apply_umu_aliases(environ)
+        self.assertEqual(environ["STEAM_COMPAT_INSTALL_PATH"], "/steam")
+        self.assertEqual(environ["SteamGameId"], "2")
+        self.assertEqual(environ["STEAM_MULTIPLE_XWAYLANDS"], "1")
+
+    def test_umu_zenity_is_not_an_alias(self):
+        """UMU_ZENITY is umu-launcher's own yes/no setting."""
+        environ = {"UMU_ZENITY": "1", "UMU_COMPAT_": "x"}
+        umu_util.apply_umu_aliases(environ)
+        self.assertNotIn("STEAM_ZENITY", environ)
+        self.assertNotIn("STEAM_COMPAT_", environ)
+
+    def test_umu_game_id_reaches_gamescope_appid(self):
+        """UMU_GAME_ID works like Steam's SteamGameId for steam mode."""
+        environ = {"UMU_GAME_ID": str(1234 << 32)}
+        umu_util.apply_umu_aliases(environ)
+        env = {"UMU_STEAM_GAME_ID": environ["SteamGameId"]}
+        self.assertEqual(umu_run.get_steam_appid(env), 1234)
+
+    def test_umu_alias_name(self):
+        """Steam names map back to their umu names."""
+        name = umu_util.umu_alias_name
+        self.assertEqual(name("STEAM_COMPAT_DATA_PATH"), "UMU_COMPAT_DATA_PATH")
+        self.assertEqual(name("SteamGameId"), "UMU_GAME_ID")
+        self.assertEqual(name("SteamAppId"), "UMU_APP_ID")
+        self.assertEqual(name("STEAM_ZENITY"), "UMU_ZENITY_COMMAND")
+        self.assertIsNone(name("STEAM_COMPAT_"))
+        self.assertIsNone(name("STEAM_RUNTIME_LIBRARY_PATH"))
+        self.assertIsNone(name("WINEPREFIX"))
+
+    def test_umu_zenity_not_exported(self):
+        """set_env doesn't pass umu-launcher's UMU_ZENITY to the runtime."""
+        source = Path(umu_run.__file__).read_text(encoding="utf-8")
+        self.assertNotIn('env["UMU_ZENITY"]', source)
+        self.assertNotIn('"UMU_ZENITY": ""', source)
+
+
 class TestRuntimeSource(unittest.TestCase):
     """Where runtimes are downloaded from, and their archive names."""
 
