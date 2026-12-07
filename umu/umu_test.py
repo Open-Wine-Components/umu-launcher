@@ -1,10 +1,10 @@
 import argparse
 import hashlib
+import json
 import os
 import re
 import sys
 import tarfile
-import json
 import tempfile
 import time
 import unittest
@@ -115,6 +115,7 @@ class TestFindContainerBus(unittest.TestCase):
     }
 
     def find(self, listed, prefixes, env=None):
+        """Run find_container_bus against fake services."""
         asked = []
 
         def fake_prefix(_client, bus):
@@ -231,6 +232,7 @@ class TestRuntimeMirrors(unittest.TestCase):
     mirrors = ("https://a.example", "https://b.example", "https://c.example")
 
     def setUp(self):
+        """Point the mirror code at fake mirrors and a temporary cache."""
         umu_runtime._ranked_mirrors.clear()
         self.cache = Path(tempfile.mkdtemp())
         self.patches = [
@@ -244,6 +246,7 @@ class TestRuntimeMirrors(unittest.TestCase):
         self.pools = (ThreadPoolExecutor(), MagicMock())
 
     def tearDown(self):
+        """Undo the patches and remove the cache."""
         for p in self.patches:
             p.stop()
         self.pools[0].shutdown()
