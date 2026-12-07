@@ -13,7 +13,7 @@ echo "[umu]
 proton = '~/.local/share/Steam/compatibilitytools.d/UMU-Proton-9.0-3.2'
 game_id = 'umu-1141086411'
 prefix = '~/Games/umu/umu-0'
-exe = '~/Games/umu/umu-0/drive_c/windows/syswow64/wineboot.exe'
+exe = '~/Games/umu/umu-0/drive_c/windows/system32/wineboot.exe'
 launch_args = ['-u']
 store = 'gog'
 " >> "$tmp"
