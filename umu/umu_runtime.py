@@ -1,12 +1,15 @@
+import json
 import os
 import platform
 import shlex
+import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from hashlib import sha256
 from http import HTTPStatus
 from pathlib import Path
+from secrets import token_hex
 from shutil import move
 from subprocess import run  # nosec B404
 from tempfile import TemporaryDirectory, mkdtemp
@@ -24,6 +27,7 @@ from umu.umu_consts import (
     UMU_RUNTIME_SOURCES,
     UMU_RUNTIME_FILES_URL,
     UMU_RUNTIME_INDEX_URL,
+    UMU_RUNTIME_MIRRORS,
     FileLock,
     HTTPMethod,
 )
@@ -106,6 +110,244 @@ def create_shim(file_path: Path):
     file_path.chmod(0o700)
 
 
+# How long a measured mirror order is reused before measuring again
+MIRROR_RANKING_MAX_AGE: float = 24 * 60 * 60
+
+_ranked_mirrors: dict[str, list[str]] = {}
+
+
+def _probe_mirror(http_pool: PoolManager, url: str) -> float | None:
+    """Return how long a mirror takes to answer for url, or None if it fails.
+
+    A random query string makes Cloudflare pass the request to the bucket
+    instead of answering from its cache, so the time reflects how far the
+    bucket is.
+    """
+    start = time.monotonic()
+    try:
+        resp = http_pool.request(
+            HTTPMethod.HEAD.value, f"{url}?probe={token_hex(8)}", retries=False
+        )
+    except HTTPError as e:
+        log.debug("Mirror probe failed: %s: %s", url, e)
+        return None
+    if resp.status != HTTPStatus.OK:
+        log.debug("Mirror probe: %s returned %s", url, resp.status)
+        return None
+    return time.monotonic() - start
+
+
+def ranked_mirrors(variant: str, session_pools: SessionPools) -> list[str]:
+    """Return the mirrors for a variant, closest first.
+
+    Only umu-runtime has mirrors; for other runtimes, or when
+    UMU_RUNTIME_INDEX_URL/UMU_RUNTIME_FILES_URL override the source, this is
+    [""] (the URLs have no {mirror}). The order is measured once and kept in
+    $XDG_CACHE_HOME/umu/mirrors.json for a day.
+    """
+    index_url, files_url, _ = runtime_source(variant)
+    if "{mirror}" not in index_url and "{mirror}" not in files_url:
+        return [""]
+
+    mirrors = list(UMU_RUNTIME_MIRRORS)
+    if len(mirrors) == 1 or "{mirror}" not in index_url:
+        # Nothing to measure: the version file is the same for every mirror
+        return mirrors
+    if variant in _ranked_mirrors:
+        return _ranked_mirrors[variant]
+
+    cache = UMU_CACHE.joinpath("mirrors.json")
+    try:
+        saved = json.loads(cache.read_text(encoding="utf-8"))
+        if (
+            sorted(saved["mirrors"]) == sorted(mirrors)
+            and time.time() - saved["time"] < MIRROR_RANKING_MAX_AGE
+        ):
+            _ranked_mirrors[variant] = saved["mirrors"]
+            log.debug("Mirrors (saved order): %s", saved["mirrors"])
+            return saved["mirrors"]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+
+    thread_pool, http_pool = session_pools
+    urls = [
+        index_url.format(mirror=m, variant=variant.removesuffix("-arm64"))
+        for m in mirrors
+    ]
+    times = list(thread_pool.map(lambda url: _probe_mirror(http_pool, url), urls))
+    for mirror, seconds in zip(mirrors, times):
+        log.debug("Mirror %s: %s", mirror, f"{seconds:.3f}s" if seconds else "failed")
+    answered = sorted(
+        (seconds, mirror) for mirror, seconds in zip(mirrors, times) if seconds
+    )
+    if not answered:
+        # Keep the default order; downloads still try every mirror
+        log.warning("No runtime mirror answered; trying them in the default order")
+        return mirrors
+    ranked = [m for _, m in answered] + [
+        m for m, seconds in zip(mirrors, times) if not seconds
+    ]
+    log.info("Using runtime mirror %s", ranked[0])
+    _ranked_mirrors[variant] = ranked
+    try:
+        UMU_CACHE.mkdir(parents=True, exist_ok=True)
+        cache.write_text(
+            json.dumps({"mirrors": ranked, "time": time.time()}), encoding="utf-8"
+        )
+    except OSError as e:
+        log.debug("Could not save the mirror order: %s", e)
+    return ranked
+
+
+def _download_archive(
+    http_pool: PoolManager,
+    base_url: str,
+    archive: str,
+    parts: Path,
+    variant: str,
+    version: str,
+) -> Path:
+    """Download and verify archive from base_url, resuming a cached download.
+
+    Returns the verified archive. Raises HTTPError, or ValueError if its
+    digest doesn't match.
+    """
+    resp: BaseHTTPResponse
+    host: str = urlsplit(base_url).netloc
+    digest: str = ""
+    buildid: str = ""
+    hashsum = sha256()
+    headers: dict[str, str] | None = None
+    cached_parts: Path
+
+    # Get the digest for the runtime archive
+    resp = http_pool.request(
+        HTTPMethod.GET.value,
+        f"{base_url}/SHA256SUMS",
+        preload_content=False,
+    )
+    if resp.status != HTTPStatus.OK:
+        err: str = f"{host} returned the status: {resp.status}"
+        raise HTTPError(err)
+
+    # Parse data for the archive digest
+    target: bytes = archive.encode()
+    while line := resp.readline():
+        if line.rstrip().endswith(target):
+            digest = line.split(b" ")[0].rstrip().decode()
+            break
+
+    resp.release_conn()
+
+    # Get BUILD_ID.txt. We'll use the value to identify the file when cached.
+    # This will guarantee we'll be picking up the correct file when resuming
+    resp = http_pool.request(
+        HTTPMethod.GET.value, f"{base_url}/BUILD_ID.txt"
+    )
+    if resp.status != HTTPStatus.OK:
+        err: str = f"{host} returned the status: {resp.status}"
+        raise HTTPError(err)
+
+    buildid = resp.data.decode(encoding="utf-8").strip()
+    log.debug("BUILD_ID: %s", buildid)
+
+    # Extend our variables with the BUILD_ID
+    log.debug("Renaming: %s -> %s", parts, parts.with_suffix(f".{buildid}.parts"))
+    parts = parts.with_suffix(f".{buildid}.parts")
+    cached_parts = UMU_CACHE.joinpath(f"{archive}.{buildid}.parts")
+
+    # Resume from our cached file, if we were interrupted previously
+    if cached_parts.is_file():
+        log.info("Found '%s' in cache, resuming...", cached_parts.name)
+        headers = {"Range": f"bytes={cached_parts.stat().st_size}-"}
+        parts = cached_parts.rename(f"{mkdtemp(dir=UMU_CACHE)}/{parts.name}")
+        # Rebuild our hashed progress
+        with parts.open("rb") as fp:
+            hashsum = file_digest(fp, hashsum.name)
+    else:
+        log.info("Downloading %s (%s), please wait...", variant, version)
+
+    resp = http_pool.request(
+        HTTPMethod.GET.value,
+        f"{base_url}/{archive}",
+        preload_content=False,
+        headers=headers,
+    )
+
+    # Bail out for unexpected status codes
+    if resp.status not in {
+        HTTPStatus.OK,
+        HTTPStatus.PARTIAL_CONTENT,
+        HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE,
+    }:
+        err: str = f"{host} returned the status: {resp.status}"
+        raise HTTPError(err)
+
+    # Download the runtime
+    if resp.status != HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE:
+        try:
+            log.debug("Writing: %s", parts)
+            attempts = 3
+            for trial in range(attempts):
+                try:
+                    hashsum = write_file_chunks(parts, resp, hashsum)
+                except (ProtocolError, ReadTimeoutError) as e:
+                    if trial == attempts - 1:
+                        raise e
+                    log.debug(e)
+                    log.info(
+                        "Connection broken, trying to resume %s (retry %s)",
+                        parts,
+                        trial + 1,
+                    )
+                    headers = {
+                        "Range": f"bytes={parts.stat().st_size}-",
+                    }
+                    resp = http_pool.request(
+                        HTTPMethod.GET.value,
+                        f"{base_url}/{archive}",
+                        preload_content=False,
+                        headers=headers,
+                    )
+                    with parts.open("rb") as fp:
+                        hashsum = file_digest(fp, hashsum.name)
+                else:
+                    break
+        except HTTPError:
+            log.error("Aborting steamrt install due to network error")
+            log.info("Moving '%s' to cache for future resumption", parts.name)
+            move(parts, UMU_CACHE)
+            raise
+
+    # Release conn to the pool
+    resp.release_conn()
+
+    log.debug("Digest: %s", digest)
+    if hashsum.hexdigest() != digest:
+        # Remove our cached file because it had probably got corrupted
+        # somehow since the last launch. Abort the update then continue
+        # to launch using existing runtime
+        cached_parts.unlink(missing_ok=True)
+        # Also the bad file itself: it is appended to, so the next mirror
+        # would otherwise add to it
+        parts.unlink(missing_ok=True)
+        err: str = (
+            f"Digest mismatched: {archive}\n"
+            "Possible reason: cached file corrupted or failed to acquire upstream digest\n"
+            f"Link: {base_url}/{archive}"
+        )
+        raise ValueError(err)
+
+    log.info("%s: SHA256 is OK", archive)
+
+    # Remove the .parts and BUILD_ID suffix
+    parts = parts.rename(
+        parts.parent / parts.name.removesuffix(f".{buildid}.parts")
+    )
+
+    return parts
+
+
 def _install_umu(
     local: Path,
     runtime_ver: RuntimeVersion,
@@ -119,10 +361,13 @@ def _install_umu(
     thread_pool, http_pool = session_pools
     codename, variant, _ = runtime_ver
     _, files_url, prefix = runtime_source(variant)
-    base_url: str = files_url.format(
-        variant=variant.removesuffix("-arm64"), version=version
-    )
-    host: str = urlsplit(base_url).netloc
+    base_urls: list[str] = [
+        files_url.format(
+            mirror=mirror, variant=variant.removesuffix("-arm64"), version=version
+        )
+        for mirror in ranked_mirrors(variant, session_pools)
+    ]
+    base_url: str = base_urls[0]
     archive = runtime_archive_name(codename, prefix)
     parts = tmp.joinpath(f"{archive}.parts")
 
@@ -148,133 +393,22 @@ def _install_umu(
         log.info("Retrying from Python...")
 
     if not os.environ.get("UMU_ZENITY") or ret:
-        digest: str = ""
-        buildid: str = ""
-        hashsum = sha256()
-        headers: dict[str, str] | None = None
-        cached_parts: Path
-
-        # Get the digest for the runtime archive
-        resp = http_pool.request(
-            HTTPMethod.GET.value,
-            f"{base_url}/SHA256SUMS",
-            preload_content=False,
-        )
-        if resp.status != HTTPStatus.OK:
-            err: str = f"{host} returned the status: {resp.status}"
-            raise HTTPError(err)
-
-        # Parse data for the archive digest
-        target: bytes = archive.encode()
-        while line := resp.readline():
-            if line.rstrip().endswith(target):
-                digest = line.split(b" ")[0].rstrip().decode()
-                break
-
-        resp.release_conn()
-
-        # Get BUILD_ID.txt. We'll use the value to identify the file when cached.
-        # This will guarantee we'll be picking up the correct file when resuming
-        resp = http_pool.request(
-            HTTPMethod.GET.value, f"{base_url}/BUILD_ID.txt"
-        )
-        if resp.status != HTTPStatus.OK:
-            err: str = f"{host} returned the status: {resp.status}"
-            raise HTTPError(err)
-
-        buildid = resp.data.decode(encoding="utf-8").strip()
-        log.debug("BUILD_ID: %s", buildid)
-
-        # Extend our variables with the BUILD_ID
-        log.debug("Renaming: %s -> %s", parts, parts.with_suffix(f".{buildid}.parts"))
-        parts = parts.with_suffix(f".{buildid}.parts")
-        cached_parts = UMU_CACHE.joinpath(f"{archive}.{buildid}.parts")
-
-        # Resume from our cached file, if we were interrupted previously
-        if cached_parts.is_file():
-            log.info("Found '%s' in cache, resuming...", cached_parts.name)
-            headers = {"Range": f"bytes={cached_parts.stat().st_size}-"}
-            parts = cached_parts.rename(f"{mkdtemp(dir=UMU_CACHE)}/{parts.name}")
-            # Rebuild our hashed progress
-            with parts.open("rb") as fp:
-                hashsum = file_digest(fp, hashsum.name)
-        else:
-            log.info("Downloading %s (%s), please wait...", variant, version)
-
-        resp = http_pool.request(
-            HTTPMethod.GET.value,
-            f"{base_url}/{archive}",
-            preload_content=False,
-            headers=headers,
-        )
-
-        # Bail out for unexpected status codes
-        if resp.status not in {
-            HTTPStatus.OK,
-            HTTPStatus.PARTIAL_CONTENT,
-            HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE,
-        }:
-            err: str = f"{host} returned the status: {resp.status}"
-            raise HTTPError(err)
-
-        # Download the runtime
-        if resp.status != HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE:
+        # Try the mirrors in order: an interrupted download stays in
+        # UMU_CACHE under its BUILD_ID, so the next mirror resumes it
+        for i, base_url in enumerate(base_urls):
             try:
-                log.debug("Writing: %s", parts)
-                attempts = 3
-                for trial in range(attempts):
-                    try:
-                        hashsum = write_file_chunks(parts, resp, hashsum)
-                    except (ProtocolError, ReadTimeoutError) as e:
-                        if trial == attempts - 1:
-                            raise e
-                        log.debug(e)
-                        log.info(
-                            "Connection broken, trying to resume %s (retry %s)",
-                            parts,
-                            trial + 1,
-                        )
-                        headers = {
-                            "Range": f"bytes={parts.stat().st_size}-",
-                        }
-                        resp = http_pool.request(
-                            HTTPMethod.GET.value,
-                            f"{base_url}/{archive}",
-                            preload_content=False,
-                            headers=headers,
-                        )
-                        with parts.open("rb") as fp:
-                            hashsum = file_digest(fp, hashsum.name)
-                    else:
-                        break
-            except HTTPError:
-                log.error("Aborting steamrt install due to network error")
-                log.info("Moving '%s' to cache for future resumption", parts.name)
-                move(parts, UMU_CACHE)
-                raise
-
-        # Release conn to the pool
-        resp.release_conn()
-
-        log.debug("Digest: %s", digest)
-        if hashsum.hexdigest() != digest:
-            # Remove our cached file because it had probably got corrupted
-            # somehow since the last launch. Abort the update then continue
-            # to launch using existing runtime
-            cached_parts.unlink(missing_ok=True)
-            err: str = (
-                f"Digest mismatched: {archive}\n"
-                "Possible reason: cached file corrupted or failed to acquire upstream digest\n"
-                f"Link: {base_url}/{archive}"
-            )
-            raise ValueError(err)
-
-        log.info("%s: SHA256 is OK", archive)
-
-        # Remove the .parts and BUILD_ID suffix
-        parts = parts.rename(
-            parts.parent / parts.name.removesuffix(f".{buildid}.parts")
-        )
+                parts = _download_archive(
+                    http_pool, base_url, archive, parts, variant, version
+                )
+                break
+            except (HTTPError, ValueError) as e:
+                if i == len(base_urls) - 1:
+                    raise
+                log.warning(
+                    "%s failed (%s), trying the next mirror",
+                    urlsplit(base_url).netloc,
+                    e,
+                )
 
     local.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=local.parent, prefix=".") as tempdir:
@@ -313,14 +447,30 @@ def setup_umu(
     _, http_pool = session_pools
     codename, variant, _ = runtime_ver
     index_url, _, _ = runtime_source(variant)
-    url: str = index_url.format(variant=variant.removesuffix("-arm64"))
-    host: str = urlsplit(url).netloc
-    log.debug("Sending request to '%s' for the latest runtime version...", url)
-    resp = http_pool.request(HTTPMethod.GET.value, url)
-    if resp.status != HTTPStatus.OK:
-        log.error("%s returned the status: %s", host, resp.status)
+    version: str = ""
+    error: HTTPError | None = None
+    for mirror in ranked_mirrors(variant, session_pools):
+        url: str = index_url.format(
+            mirror=mirror, variant=variant.removesuffix("-arm64")
+        )
+        host: str = urlsplit(url).netloc
+        log.debug("Sending request to '%s' for the latest runtime version...", url)
+        try:
+            resp = http_pool.request(HTTPMethod.GET.value, url)
+        except HTTPError as e:
+            # Try the next mirror; if none answers, fail as before
+            log.warning("%s: %s", host, e)
+            error = e
+            continue
+        if resp.status != HTTPStatus.OK:
+            log.error("%s returned the status: %s", host, resp.status)
+            continue
+        version = resp.data.strip().decode("utf-8")
+        break
+    if not version:
+        if error is not None:
+            raise error
         return
-    version: str = resp.data.strip().decode("utf-8")
 
     # New install
     if not has_runtime_installed(local):

@@ -108,6 +108,7 @@ into two groups:
 | `UMU_NO_PROTON` | `1`: run a native Linux program in the runtime, without Proton. |
 | `RUNTIMEPATH` | With `UMU_NO_PROTON=1`: which runtime to use (`umurt4`, `sniper`, `soldier`, ...; `steamrt4` is an alias of `umurt4`). |
 | `UMU_RUNTIME_UPDATE` | `0`: don't check for runtime updates. |
+| `UMU_RUNTIME_MIRRORS` | Mirrors to download umu-runtime from (host names or URLs, comma-separated). Default: the six Open-Wine-Components mirrors; the fastest one is used. |
 | `UMU_RUNTIME_INDEX_URL`, `UMU_RUNTIME_FILES_URL`, `UMU_RUNTIME_ARCHIVE_PREFIX` | Download the runtime from somewhere else. See `umu(1)`. |
 | `UMU_HTTP_TIMEOUT` | Timeout of each download request, in seconds. Default `5`; `0` for none. |
 | `UMU_HTTP_RETRIES` | Retries for failed downloads. Default `3`; `0` for none. |

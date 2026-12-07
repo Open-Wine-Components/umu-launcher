@@ -110,10 +110,31 @@ else:
 # Steam Linux Runtime server. Placeholders: {variant} is the runtime variant
 # without "-arm64" (e.g. umurt4) and {version} is the value read from the
 # index URL. Each entry: (index URL, files URL, archive name prefix).
+# Mirrors serving umu-runtime: Cloudflare R2 buckets in different regions,
+# all with the same files. umu-launcher measures which answers fastest and
+# downloads from that one, falling back to the others. UMU_RUNTIME_MIRRORS
+# (host names or base URLs, separated by commas or spaces) replaces the list.
+UMU_RUNTIME_MIRRORS_DEFAULT: tuple[str, ...] = tuple(
+    f"https://{region}-umu.openwinecomponents.org"
+    for region in ("enam", "wnam", "eeur", "weur", "apac", "oc")
+)
+
+
+def _parse_mirrors(value: str | None) -> tuple[str, ...]:
+    mirrors = [
+        m.rstrip("/") if "://" in m else f"https://{m.rstrip('/')}"
+        for m in (value or "").replace(",", " ").split()
+    ]
+    return tuple(mirrors) or UMU_RUNTIME_MIRRORS_DEFAULT
+
+
+UMU_RUNTIME_MIRRORS: tuple[str, ...] = _parse_mirrors(os.environ.get("UMU_RUNTIME_MIRRORS"))
+
 UMU_RUNTIME_SOURCES: dict[str, tuple[str, str, str]] = {
+    # {mirror} is one of UMU_RUNTIME_MIRRORS: umu-launcher uses the closest
     "umurt": (
-        "https://open-wine-components.github.io/umu-runtime/{variant}/images/latest-public-beta.txt",
-        "https://github.com/Open-Wine-Components/umu-runtime/releases/download/{variant}-{version}",
+        "{mirror}/{variant}/images/latest-public-beta.txt",
+        "{mirror}/{variant}/images/{version}",
         "UmuLinuxRuntime",
     ),
     "steamrt": (
