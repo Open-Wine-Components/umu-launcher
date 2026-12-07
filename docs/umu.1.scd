@@ -172,10 +172,13 @@ _UMU_RUNTIME_UPDATE_
 	Set _0_ to disable updates.
 
 _UMU_RUNTIME_INDEX_URL_
-	Optional. URL of the file that names the latest runtime version, for every runtime. _{variant}_ is replaced with the runtime variant without _-arm64_ (e.g. _umurt4_). Otherwise, defaults to _https://open-wine-components.github.io/umu-runtime/{variant}/images/latest-public-beta.txt_ for umu-runtime (_umurt4_, used for Proton's Steam Linux Runtime 4) and _https://repo.steampowered.com/{variant}/images/latest-public-beta.txt_ for Valve's sniper and soldier.
+	Optional. URL of the file that names the latest runtime version, for every runtime. _{variant}_ is replaced with the runtime variant without _-arm64_ (e.g. _umurt4_). _{mirror}_, if present, is replaced with each of *UMU_RUNTIME_MIRRORS* in turn. Otherwise, defaults to _{mirror}/{variant}/images/latest-public-beta.txt_ for umu-runtime (_umurt4_, used for Proton's Steam Linux Runtime 4) and _https://repo.steampowered.com/{variant}/images/latest-public-beta.txt_ for Valve's sniper and soldier.
 
 _UMU_RUNTIME_FILES_URL_
-	Optional. Base URL serving _SHA256SUMS_, _BUILD_ID.txt_ and the runtime archive for a version, for every runtime. _{variant}_ and _{version}_ are replaced. Otherwise, defaults to _https://github.com/Open-Wine-Components/umu-runtime/releases/download/{variant}-{version}_ for umu-runtime and _https://repo.steampowered.com/{variant}/images/{version}_ for Valve's runtimes.
+	Optional. Base URL serving _SHA256SUMS_, _BUILD_ID.txt_ and the runtime archive for a version, for every runtime. _{variant}_, _{version}_ and _{mirror}_ are replaced. Otherwise, defaults to _{mirror}/{variant}/images/{version}_ for umu-runtime and _https://repo.steampowered.com/{variant}/images/{version}_ for Valve's runtimes.
+
+_UMU_RUNTIME_MIRRORS_
+	Optional. Mirrors serving umu-runtime, as host names or base URLs separated by commas or spaces. umu-launcher measures which one answers fastest, downloads from it, and falls back to the others if it fails; the order is kept in _$XDG_CACHE_HOME/umu/mirrors.json_ for a day. Otherwise, defaults to the Open-Wine-Components mirrors _enam-umu.openwinecomponents.org_, _wnam-umu_, _eeur-umu_, _weur-umu_, _apac-umu_ and _oc-umu_. Not used for Valve's runtimes.
 
 _UMU_RUNTIME_ARCHIVE_PREFIX_
 	Optional. Prefix of the runtime archive name, e.g. _<prefix>\_4.tar.xz_. The archive's top-level directory must have the same name. Otherwise, defaults to _UmuLinuxRuntime_ for umu-runtime and _SteamLinuxRuntime_ for Valve's runtimes.

@@ -4,6 +4,9 @@ import os
 import re
 import sys
 import tarfile
+import json
+import tempfile
+import time
 import unittest
 from argparse import Namespace
 from array import array
@@ -222,6 +225,126 @@ class TestSteamModeReentry(unittest.TestCase):
         self.assertEqual(env["PROTON_VERB"], "runinprefix")
 
 
+class TestRuntimeMirrors(unittest.TestCase):
+    """Choosing the closest umu-runtime mirror."""
+
+    mirrors = ("https://a.example", "https://b.example", "https://c.example")
+
+    def setUp(self):
+        umu_runtime._ranked_mirrors.clear()
+        self.cache = Path(tempfile.mkdtemp())
+        self.patches = [
+            patch.object(umu_runtime, "UMU_RUNTIME_MIRRORS", self.mirrors),
+            patch.object(umu_runtime, "UMU_CACHE", self.cache),
+            patch.object(umu_runtime, "UMU_RUNTIME_INDEX_URL", None),
+            patch.object(umu_runtime, "UMU_RUNTIME_FILES_URL", None),
+        ]
+        for p in self.patches:
+            p.start()
+        self.pools = (ThreadPoolExecutor(), MagicMock())
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        self.pools[0].shutdown()
+        rmtree(self.cache, ignore_errors=True)
+        umu_runtime._ranked_mirrors.clear()
+
+    def test_fastest_first_failed_last(self):
+        """Mirrors are ordered by response time; failed ones go last."""
+        times = {"https://a.example": 0.5, "https://b.example": None, "https://c.example": 0.1}
+
+        def probe(_pool, url):
+            return times[url.split("/umurt4/")[0]]
+
+        with patch.object(umu_runtime, "_probe_mirror", side_effect=probe):
+            ranked = umu_runtime.ranked_mirrors("umurt4", self.pools)
+        self.assertEqual(
+            ranked, ["https://c.example", "https://a.example", "https://b.example"]
+        )
+        saved = json.loads(self.cache.joinpath("mirrors.json").read_text())
+        self.assertEqual(saved["mirrors"], ranked)
+
+    def test_saved_order_reused(self):
+        """A fresh saved order is used without probing."""
+        order = ["https://b.example", "https://a.example", "https://c.example"]
+        self.cache.joinpath("mirrors.json").write_text(
+            json.dumps({"mirrors": order, "time": time.time()})
+        )
+        with patch.object(umu_runtime, "_probe_mirror") as probe:
+            ranked = umu_runtime.ranked_mirrors("umurt4-arm64", self.pools)
+        probe.assert_not_called()
+        self.assertEqual(ranked, order)
+
+    def test_stale_or_other_saved_order_ignored(self):
+        """An old order, or one for other mirrors, is measured again."""
+        for saved in (
+            {"mirrors": list(self.mirrors), "time": time.time() - 2 * 86400},
+            {"mirrors": ["https://x.example"], "time": time.time()},
+        ):
+            umu_runtime._ranked_mirrors.clear()
+            self.cache.joinpath("mirrors.json").write_text(json.dumps(saved))
+            with patch.object(umu_runtime, "_probe_mirror", return_value=0.2) as probe:
+                umu_runtime.ranked_mirrors("umurt4", self.pools)
+            self.assertEqual(probe.call_count, 3)
+
+    def test_valve_runtimes_and_overrides_have_one_source(self):
+        """No mirrors for Valve's runtimes or an overridden source."""
+        with patch.object(umu_runtime, "_probe_mirror") as probe:
+            self.assertEqual(umu_runtime.ranked_mirrors("steamrt3", self.pools), [""])
+            with patch.object(umu_runtime, "UMU_RUNTIME_INDEX_URL", "https://x/i"), patch.object(
+                umu_runtime, "UMU_RUNTIME_FILES_URL", "https://x/f"
+            ):
+                self.assertEqual(umu_runtime.ranked_mirrors("umurt4", self.pools), [""])
+        probe.assert_not_called()
+
+    def test_version_from_next_mirror(self):
+        """If the closest mirror fails, the version comes from the next one."""
+        http = self.pools[1]
+        ok = MagicMock(status=200, data=b"4.0.1.2\n")
+        http.request.side_effect = [umu_runtime.HTTPError("down"), ok]
+        local = self.cache.joinpath("rt")
+        with (
+            patch.object(umu_runtime, "ranked_mirrors", return_value=list(self.mirrors)),
+            patch.object(umu_runtime, "has_runtime_installed", return_value=True),
+            patch.object(umu_runtime, "_update_umu") as update,
+            patch.dict(os.environ, {"UMU_RUNTIME_UPDATE": ""}),
+        ):
+            umu_runtime.setup_umu(local, ("umurt4", "umurt4", "4183110"), self.pools)
+        self.assertEqual(update.call_args.args[2], "4.0.1.2")
+        urls = [c.args[1] for c in http.request.call_args_list]
+        self.assertEqual(
+            urls,
+            [
+                "https://a.example/umurt4/images/latest-public-beta.txt",
+                "https://b.example/umurt4/images/latest-public-beta.txt",
+            ],
+        )
+
+    def test_all_mirrors_down_raises(self):
+        """With every mirror down, the error is raised as before."""
+        http = self.pools[1]
+        http.request.side_effect = umu_runtime.HTTPError("down")
+        with (
+            patch.object(umu_runtime, "ranked_mirrors", return_value=list(self.mirrors)),
+            patch.object(umu_runtime, "has_runtime_installed", return_value=True),
+            self.assertRaises(umu_runtime.HTTPError),
+        ):
+            umu_runtime.setup_umu(
+                self.cache.joinpath("rt"), ("umurt4", "umurt4", "4183110"), self.pools
+            )
+
+    def test_parse_mirrors(self):
+        """UMU_RUNTIME_MIRRORS takes host names or URLs."""
+        from umu.umu_consts import _parse_mirrors
+
+        self.assertEqual(
+            _parse_mirrors("a.example, http://localhost:8000/ b.example"),
+            ("https://a.example", "http://localhost:8000", "https://b.example"),
+        )
+        self.assertEqual(len(_parse_mirrors("")), 6)
+
+
 class TestRuntimeSource(unittest.TestCase):
     """Where runtimes are downloaded from, and their archive names."""
 
@@ -234,8 +357,10 @@ class TestRuntimeSource(unittest.TestCase):
         ):
             for variant in ("umurt4", "umurt4-arm64"):
                 index_url, files_url, prefix = umu_runtime.runtime_source(variant)
-                self.assertIn("open-wine-components.github.io", index_url)
-                self.assertIn("github.com/Open-Wine-Components", files_url)
+                self.assertEqual(
+                    index_url, "{mirror}/{variant}/images/latest-public-beta.txt"
+                )
+                self.assertEqual(files_url, "{mirror}/{variant}/images/{version}")
                 self.assertEqual(prefix, "UmuLinuxRuntime")
 
     def test_steamrt_defaults(self):
