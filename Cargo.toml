@@ -11,7 +11,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 pyo3 = { version = "0.30.1", features = ["extension-module"] }
-ssh-key = { version = "0.6.7", default-features = false, features = [
+ssh-key = { version = "0.7.0", default-features = false, features = [
     "ed25519",
     "alloc",
 ] }
