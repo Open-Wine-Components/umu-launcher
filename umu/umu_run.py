@@ -694,7 +694,13 @@ def signal_handler(sig: int, frame: FrameType | None):  # noqa: ARG001
     """Handle SIGINT/SIGTERM."""
     pstree = get_pstree_from_pid(os.getpid())
     for p in pstree:
-        os.kill(p, sig)
+        try:
+            os.kill(p, sig)
+        except ProcessLookupError:
+            # The child already exited between the pstree snapshot and the
+            # signal. This is a benign race, not an error — continue killing
+            # the remaining descendents instead of aborting the handler.
+            continue
 
 
 def run_command(command: tuple[Path | str, ...]) -> int:
@@ -843,6 +849,11 @@ def umu_run(args: Namespace | tuple[str, list[str]]) -> int:
 
     See umu(1) for details on other configuration options.
     """
+    # PYTHON_GIL is for umu-run's own interpreter, which read it at startup.
+    # Proton runs on the runtime's Python, and one without free-threading
+    # refuses to start at all with PYTHON_GIL=0.
+    os.environ.pop("PYTHON_GIL", None)
+
     env: dict[str, str] = {
         "WINEPREFIX": "",
         "GAMEID": "",
