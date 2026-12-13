@@ -402,7 +402,8 @@ class TestGameLauncher(unittest.TestCase):
             f"Expected None, received '{os.environ.get('PROTONPATH')}",
         )
         os.environ["UMU_NO_PROTON"] = "1"
-        result = umu_run.resolve_runtime().as_tuple()
+        with patch.object(umu_run.platform, "machine", return_value="x86_64"):
+            result = umu_run.resolve_runtime().as_tuple()
         self.assertEqual(
             result,
             mock_expected,
@@ -439,7 +440,10 @@ class TestGameLauncher(unittest.TestCase):
             f"Expected None, received '{os.environ.get('UMU_NO_PROTON')}",
         )
         for protonpath in ("GE-Proton", "UMU-Proton"):
-            with self.subTest(protonpath=protonpath):
+            with (
+                self.subTest(protonpath=protonpath),
+                patch.object(umu_run.platform, "machine", return_value="x86_64"),
+            ):
                 os.environ["PROTONPATH"] = protonpath
                 result = umu_run.resolve_runtime().as_tuple()
                 self.assertEqual(
@@ -452,6 +456,44 @@ class TestGameLauncher(unittest.TestCase):
                     mock_container_runtimes[0],
                     f"Expected the original instance '{result}'",
                 )
+
+    def test_resolve_runtime_aarch64(self):
+        """Test resolve_runtime defaults to steamrt4-arm64 on aarch64."""
+        expected = ("steamrt4-arm64", "steamrt4-arm64", "4185400")
+        cases = (
+            {},
+            {"UMU_NO_PROTON": "1"},
+            {"PROTONPATH": "GE-Proton"},
+            {"PROTONPATH": "UMU-Proton"},
+            {"PROTONPATH": "GE-Latest"},
+            {"PROTONPATH": "UMU-Latest"},
+            {"RUNTIMEPATH": "steamrt4-arm64"},
+            {"RUNTIMEPATH": "steamrt4-arm64", "UMU_NO_PROTON": "1"},
+        )
+        for env_overrides in cases:
+            with (
+                self.subTest(env=env_overrides),
+                patch.object(umu_run.platform, "machine", return_value="aarch64"),
+            ):
+                for key in ("PROTONPATH", "RUNTIMEPATH", "UMU_NO_PROTON"):
+                    os.environ.pop(key, None)
+                os.environ.update(env_overrides)
+                result = umu_run.resolve_runtime().as_tuple()
+                self.assertEqual(
+                    result,
+                    expected,
+                    f"Expected '{expected}', received '{result}'",
+                )
+
+        # Explicit RUNTIMEPATH=steamrt4 remains distinct (x86_64) even on aarch64.
+        with patch.object(umu_run.platform, "machine", return_value="aarch64"):
+            for key in ("PROTONPATH", "RUNTIMEPATH", "UMU_NO_PROTON"):
+                os.environ.pop(key, None)
+            os.environ["RUNTIMEPATH"] = "steamrt4"
+            self.assertEqual(
+                umu_run.resolve_runtime().as_tuple(),
+                ("steamrt4", "steamrt4", "4183110"),
+            )
 
     def test_umu_run_proton_tokens_use_resolved_runtime(self):
         """Test umu_run resolves runtime after Proton token selection."""
@@ -513,6 +555,7 @@ class TestGameLauncher(unittest.TestCase):
                 os.environ["PROTONPATH"] = token
 
                 with (
+                    patch.object(umu_run.platform, "machine", return_value="x86_64"),
                     patch.object(umu_run, "UMU_LOCAL", self.test_local_share_parent),
                     patch.object(umu_run, "download_proton", side_effect=mock_download),
                     patch.object(umu_run, "setup_umu", side_effect=mock_setup),
@@ -535,6 +578,89 @@ class TestGameLauncher(unittest.TestCase):
                     ],
                     f"Expected {name} to set up steamrt4 from toolmanifest.vdf",
                 )
+
+    def test_umu_run_allows_x86_64_runtime_on_aarch64(self):
+        """Test umu_run allows x86_64 runtimes on aarch64 while blocking aarch64 on x86_64."""
+        x86_proton = self.test_compat.joinpath("Proton-x86_64-4183110").resolve()
+        x86_proton.mkdir()
+        x86_proton.joinpath("proton").touch()
+        x86_proton.joinpath("toolmanifest.vdf").write_text(
+            vdf.dumps(
+                {
+                    "manifest": {
+                        "version": "2",
+                        "commandline": "/proton %verb%",
+                        "require_tool_appid": "4183110",
+                        "use_sessions": "1",
+                        "compatmanager_layer_name": "proton",
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        setup_calls = []
+
+        def mock_setup(local, runtime_version, session_pools):  # noqa: ARG001
+            setup_calls.append((local, runtime_version))
+
+        mock_sock = MagicMock()
+        mock_sock.__enter__.return_value = mock_sock
+        mock_sock.__exit__.return_value = None
+
+        os.environ["WINEPREFIX"] = self.test_winepfx.as_posix()
+        os.environ["GAMEID"] = self.test_file
+        os.environ["PROTONPATH"] = x86_proton.as_posix()
+
+        with (
+            patch.object(umu_run.platform, "machine", return_value="aarch64"),
+            patch.object(umu_run, "UMU_LOCAL", self.test_local_share_parent),
+            patch.object(umu_run, "download_proton"),
+            patch.object(umu_run, "setup_umu", side_effect=mock_setup),
+            patch.object(umu_run, "build_command", return_value=("true",)),
+            patch.object(umu_run, "run_command", return_value=0),
+            patch.object(umu_run, "socket", return_value=mock_sock),
+        ):
+            result = umu_run.umu_run((self.test_exe, []))
+
+        self.assertEqual(result, 0)
+        self.assertEqual(
+            setup_calls,
+            [
+                (
+                    self.test_local_share_parent / "steamrt4",
+                    ("steamrt4", "steamrt4", "4183110"),
+                )
+            ],
+        )
+
+        arm_proton = self.test_compat.joinpath("Proton-aarch64-4185400").resolve()
+        arm_proton.mkdir()
+        arm_proton.joinpath("proton").touch()
+        arm_proton.joinpath("toolmanifest.vdf").write_text(
+            vdf.dumps(
+                {
+                    "manifest": {
+                        "version": "2",
+                        "commandline": "/proton %verb%",
+                        "require_tool_appid": "4185400",
+                        "use_sessions": "1",
+                        "compatmanager_layer_name": "proton",
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        os.environ["PROTONPATH"] = arm_proton.as_posix()
+
+        with (
+            patch.object(umu_run.platform, "machine", return_value="x86_64"),
+            patch.object(umu_run, "UMU_LOCAL", self.test_local_share_parent),
+            patch.object(umu_run, "download_proton"),
+            self.assertRaisesRegex(
+                ValueError, "Refusing to use aarch64 runtime on x86_64"
+            ),
+        ):
+            umu_run.umu_run((self.test_exe, []))
 
     def test_resolve_umu_version(self):
         """Test resolve_umu_version when all expected inputs are unset.
@@ -563,7 +689,8 @@ class TestGameLauncher(unittest.TestCase):
             "UMU_NO_PROTON" not in os.environ,
             f"Expected None, received '{os.environ.get('UMU_NO_PROTON')}",
         )
-        result = umu_run.resolve_runtime().as_tuple()
+        with patch.object(umu_run.platform, "machine", return_value="x86_64"):
+            result = umu_run.resolve_runtime().as_tuple()
         self.assertEqual(
             result,
             mock_container_runtimes[0],
