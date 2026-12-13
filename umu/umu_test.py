@@ -15,7 +15,7 @@ from pwd import getpwuid
 from shutil import copy, copytree, move, rmtree
 from subprocess import CompletedProcess  # nosec B404
 from tempfile import NamedTemporaryFile, TemporaryDirectory, TemporaryFile, gettempdir
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import ANY, MagicMock, Mock, patch
 
 from Xlib.display import Display
 from Xlib.error import DisplayConnectionError
@@ -1516,72 +1516,98 @@ class TestGameLauncher(unittest.TestCase):
             )
 
     def test_setup_umu_update(self):
-        """Test setup_umu when updating the runtime."""
-        result = MagicMock()
-
-        # Mock a new install
-        with TemporaryDirectory() as file:
-            # Populate our fake $XDG_DATA_HOME/umu
-            mock_subdir = Path(file, self.test_runtime_default[1])
-            mock_subdir.mkdir()
-            mock_subdir.joinpath("umu").touch()
-            # Marker indicates a completed install (new logic)
-            mock_subdir.joinpath(".installed.ok").touch()
-            # Mock the runtime ver
-            mock_runtime_ver = ("sniper", "steamrt3", "1628350")
-            # Mock our thread and conn pool
-            mock_session_pools = (MagicMock(), MagicMock())
-            with patch.object(umu_runtime, "_update_umu"):
-                result = umu_runtime.setup_umu(
-                    mock_subdir,
-                    mock_runtime_ver,
-                    mock_session_pools,
-                )
-            self.assertTrue(result is None, f"Expected None, received {result}")
+        """Check an installed runtime for updates by default."""
+        os.environ.pop("UMU_RUNTIME_UPDATE", None)
+        umu_runtime.write_install_marker(self.test_local_share)
+        response = self.test_session_pools[1].request.return_value
+        response.status = 200
+        response.data = b"3.0.20260415.224995\n"
+        with patch.object(umu_runtime, "_update_umu") as update:
+            umu_runtime.setup_umu(
+                self.test_local_share, self.test_runtime_default, self.test_session_pools
+            )
+        update.assert_called_once_with(
+            self.test_local_share,
+            self.test_runtime_default,
+            "3.0.20260415.224995",
+            self.test_session_pools,
+        )
 
     def test_setup_umu_noupdate(self):
-        """Test setup_umu when setting runtime updates are disabled."""
-        result = MagicMock()
+        """Skip the version request for an installed runtime with updates disabled."""
         os.environ["UMU_RUNTIME_UPDATE"] = "0"
+        umu_runtime.write_install_marker(self.test_local_share)
+        umu_runtime.setup_umu(
+            self.test_local_share, self.test_runtime_default, self.test_session_pools
+        )
+        self.test_session_pools[1].request.assert_not_called()
 
-        # Mock a new install
-        with TemporaryDirectory() as file:
-            # Populate our fake $XDG_DATA_HOME/umu
-            mock_subdir = Path(file, self.test_runtime_default[1])
-            mock_subdir.mkdir()
-            mock_subdir.joinpath("umu").touch()
-            # Mock the runtime ver
-            mock_runtime_ver = ("sniper", "steamrt3", "1628350")
-            # Mock our thread and conn pool
-            mock_session_pools = (MagicMock(), MagicMock())
-            with patch.object(umu_runtime, "_restore_umu"):
-                result = umu_runtime.setup_umu(
-                    mock_subdir,
-                    mock_runtime_ver,
-                    mock_session_pools,
-                )
-            self.assertTrue(result is None, f"Expected None, received {result}")
+    def test_setup_umu_legacy_noupdate(self):
+        """Verify an older runtime before skipping the version request."""
+        os.environ["UMU_RUNTIME_UPDATE"] = "0"
+        with patch.object(umu_runtime, "check_runtime", return_value=0) as verify:
+            umu_runtime.setup_umu(
+                self.test_local_share, self.test_runtime_default, self.test_session_pools
+            )
+        verify.assert_called_once_with(self.test_local_share, self.test_runtime_default)
+        self.assertTrue(umu_util.has_runtime_installed(self.test_local_share))
+        self.test_session_pools[1].request.assert_not_called()
 
     def test_setup_umu(self):
-        """Test setup_umu on new install."""
-        result = MagicMock()
+        """Install a missing runtime even when updates are disabled."""
+        os.environ["UMU_RUNTIME_UPDATE"] = "0"
+        response = self.test_session_pools[1].request.return_value
+        response.status = 200
+        response.data = b"3.0.20260415.224995\n"
+        with patch.object(umu_runtime, "_restore_umu") as restore:
+            umu_runtime.setup_umu(
+                self.test_local_share, self.test_runtime_default, self.test_session_pools
+            )
+        self.test_session_pools[1].request.assert_called_once()
+        restore.assert_called_once_with(
+            self.test_local_share,
+            self.test_runtime_default,
+            "3.0.20260415.224995",
+            self.test_session_pools,
+            ANY,
+        )
 
-        # Mock a new install
-        with TemporaryDirectory() as file:
-            mock_subdir = Path(file, self.test_runtime_default[1])
-            mock_subdir.mkdir()
-            mock_subdir.joinpath("umu").touch()
-            # Mock the runtime ver
-            mock_runtime_ver = ("sniper", "steamrt3", "1628350")
-            # Mock our thread and conn pool
-            mock_session_pools = (MagicMock(), MagicMock())
-            with patch.object(umu_runtime, "_restore_umu"):
-                result = umu_runtime.setup_umu(
-                    mock_subdir,
-                    mock_runtime_ver,
-                    mock_session_pools,
+    def test_setup_umu_concurrent_install(self):
+        """Use the current installation state after the version request."""
+        local = self.test_local_share
+        marker = umu_util.marker_path(local)
+
+        def change_marker(_method, _url):
+            if marker.exists():
+                marker.unlink()
+            else:
+                umu_runtime.write_install_marker(local)
+            return Mock(status=200, data=b"3.0.20260415.224995\n")
+
+        request = self.test_session_pools[1].request
+        request.side_effect = change_marker
+        for updates, installed, expected in (
+            ("1", False, "update"),
+            ("0", False, None),
+            ("1", True, "restore"),
+        ):
+            with (
+                self.subTest(updates=updates, installed=installed),
+                patch.object(umu_runtime, "_update_umu") as update,
+                patch.object(umu_runtime, "_restore_umu") as restore,
+            ):
+                os.environ["UMU_RUNTIME_UPDATE"] = updates
+                if installed:
+                    umu_runtime.write_install_marker(local)
+                else:
+                    marker.unlink(missing_ok=True)
+                request.reset_mock()
+                umu_runtime.setup_umu(
+                    local, self.test_runtime_default, self.test_session_pools
                 )
-            self.assertTrue(result is None, f"Expected None, received {result}")
+                request.assert_called_once()
+                self.assertEqual(update.called, expected == "update")
+                self.assertEqual(restore.called, expected == "restore")
 
     def test_write_file_chunks_none(self):
         """Test write_file_chunks when not passing a chunk size."""

@@ -271,6 +271,11 @@ def setup_umu(
         if not ret:
             write_install_marker(local)
 
+    updates_disabled = os.environ.get("UMU_RUNTIME_UPDATE") == "0"
+    if updates_disabled and has_runtime_installed(local):
+        log.info("%s updates disabled, skipping", runtime_ver[1])
+        return
+
     _, http_pool = session_pools
     codename, variant, _ = runtime_ver
     host: str = "repo.steampowered.com"
@@ -283,7 +288,7 @@ def setup_umu(
         return
     version: str = resp.data.strip().decode("utf-8")
 
-    # New install
+    # Another process may have changed the installation during the request.
     if not has_runtime_installed(local):
         log.debug("New install detected")
         log.info("Setting up Unified Launcher for Windows Games on Linux...")
@@ -299,7 +304,7 @@ def setup_umu(
         log.info("Using %s (latest)", runtime_ver[1])
         return
 
-    if os.environ.get("UMU_RUNTIME_UPDATE") == "0":
+    if updates_disabled:
         log.info("%s updates disabled, skipping", runtime_ver[1])
         return
 
