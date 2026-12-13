@@ -2078,6 +2078,34 @@ class TestGameLauncher(unittest.TestCase):
             "Expected the x86_64 proton asset, received the aarch64 one",
         )
 
+    def test_update_umu_platform_arm64(self):
+        """Test _update_umu_platform reads steamrt4 from VERSIONS.txt for steamrt4-arm64."""
+        versions_content = (
+            "#Name\tVersion\t\tRuntime\tRuntime_Version\tComment\n"
+            "depot\t4.0.20261110.268882\t\t\t# Overall version number\n"
+            "steamrt4\t4.0.20261110.268882\tsteamrt4\t4.0.20261110.268882\n"
+        )
+        runtime_ver = ("steamrt4-arm64", "steamrt4-arm64", "4185400")
+        with TemporaryDirectory() as tmp:
+            local = Path(tmp, "steamrt4-arm64")
+            local.mkdir()
+            local.joinpath("VERSIONS.txt").write_text(
+                versions_content, encoding="utf-8"
+            )
+            mock_pools = (MagicMock(), MagicMock())
+            with patch.object(umu_runtime, "_install_umu") as mock_install:
+                umu_runtime._update_umu_platform(
+                    local, runtime_ver, "4.0.20261110.268882", mock_pools
+                )
+                mock_install.assert_not_called()
+
+                umu_runtime._update_umu_platform(
+                    local, runtime_ver, "4.0.20261201.270000", mock_pools
+                )
+                mock_install.assert_called_once_with(
+                    local, runtime_ver, "4.0.20261201.270000", mock_pools
+                )
+
     def test_ge_proton(self):
         """Test check_env when the code name GE-Proton is set for PROTONPATH.
 
