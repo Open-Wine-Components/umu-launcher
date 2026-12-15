@@ -296,7 +296,13 @@ def set_env(
         if runtime_path
         else f"{str(protonpath)}"
     )
-    env["STEAM_COMPAT_MOUNTS"] = env["STEAM_COMPAT_TOOL_PATHS"]
+    compat_mounts: list[str] = [str(protonpath)]
+    if runtime_path:
+        compat_mounts.append(runtime_path)
+    compat_mounts.append(str(UMU_LOCAL))
+    if user_mounts := os.environ.get("STEAM_COMPAT_MOUNTS"):
+        compat_mounts.extend(path for path in user_mounts.split(":") if path)
+    env["STEAM_COMPAT_MOUNTS"] = ":".join(dict.fromkeys(compat_mounts))
 
     # Launcher service
     prefix_md5 = hashlib.md5(str(pfx).encode("utf-8")).hexdigest()
