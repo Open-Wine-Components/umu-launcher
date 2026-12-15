@@ -16,6 +16,20 @@ def _nonzero(value: Union[str, None]) -> bool:
     return bool(value) and value != "0"
 
 
+def _prepend_to_env_str(env: os._Environ, variable: str, prepend_str: str, separator: str ) -> None:
+    if variable not in env:
+        env[variable] = prepend_str
+    else:
+        env[variable] = prepend_str + separator + env[variable]
+
+
+def _append_to_env_str(env: os._Environ, variable: str, append_str: str, separator: str) -> None:
+    if variable not in env:
+        env[variable] = append_str
+    else:
+        env[variable] = env[variable] + separator + append_str
+
+
 def main() -> int:  # noqa: RET503
     """Do the work.
 
@@ -35,6 +49,17 @@ def main() -> int:  # noqa: RET503
         and display is None
     ):
         os.environ["DISPLAY"] = ":1"
+
+    # when launching with launcher-service, `GIO_MODULE_DIR` is set to a bogus value on purpose
+    # https://gitlab.steamos.cloud/steamrt/steam-runtime-tools/-/blob/3d11181379157a01ea179791be1602264ab25a12/steam-runtime-tools/utils.c#L774-790
+    # Reset it here if the bogus value is found.
+    if os.environ.get("GIO_MODULE_DIR") == "/nonexistent":
+        gio_module_dirs = [
+            "/usr/lib/x86_64-linux-gnu/gio/modules",
+            "/usr/lib/i386-linux-gnu/gio/modules",
+            "/usr/lib/aarch64-linux-gnu/gio/modules",
+        ]
+        _prepend_to_env_str(os.environ, "GIO_EXTRA_MODULES", ":".join(gio_module_dirs), ":")
 
     # Execute the passed command
     minimum_args = 2

@@ -60,7 +60,7 @@ def create_shim(file_path: Path):
         file_path (Path, optional): The path where the shim script will be created.
 
     """
-    import umu.scripts.shim as module
+    import umu.scripts.shim as module  #noqa: PLC0415
     contents = inspect.getsource(module)
     _create_script(file_path, contents)
 
