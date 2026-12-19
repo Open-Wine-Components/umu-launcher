@@ -2662,6 +2662,30 @@ class TestGameLauncher(unittest.TestCase):
         )
         self.assertFalse(self.env["EXE"], "Expected EXE to be empty on empty string")
 
+    def test_flatpak_gamescope_display(self):
+        """Restore Gamescope's X11 display inside the runtime only when requested."""
+        shim = self.test_user_share / "umu-shim"
+        runtime = umu_runtime.CompatLayer(self.test_user_share, shim)
+        env = {
+            "container": "flatpak",
+            "GAMESCOPE_WAYLAND_DISPLAY": "gamescope-0",
+            "DISPLAY": ":7",
+            "UMU_PRESERVE_GAMESCOPE_DISPLAY": "1",
+        }
+        with patch.dict(os.environ, env, clear=True):
+            entry = runtime.command(self.test_verb, unwrapped=True)
+            wrapped = [*entry, str(shim)]
+            self.assertEqual(
+                runtime.command(self.test_verb, unwrapped=False),
+                [*wrapped, "/usr/bin/env", "DISPLAY=:7"],
+            )
+            for key in env:
+                with self.subTest(missing=key), patch.dict(os.environ):
+                    del os.environ[key]
+                    self.assertEqual(
+                        runtime.command(self.test_verb, unwrapped=False), wrapped
+                    )
+
     def test_build_command_linux_exe(self):
         """Test build_command when running a Linux executable.
 

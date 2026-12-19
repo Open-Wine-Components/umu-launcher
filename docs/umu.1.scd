@@ -171,6 +171,12 @@ _UMU_RUNTIME_UPDATE_
 
 	Set _0_ to disable updates.
 
+_UMU_PRESERVE_GAMESCOPE_DISPLAY_
+	Set _1_ when running *gamescope -- umu-run* inside a Flatpak to keep
+	Gamescope's X11 display if the Steam Linux Runtime resets _DISPLAY_
+	to the desktop. This requires the runtime to be able to connect to
+	Gamescope's X11 server.
+
 _UMU_NO_PROTON_
 	Optional. Runs the executable natively within the Steam Linux Runtime. Intended for native Linux games.
 

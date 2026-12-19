@@ -667,6 +667,15 @@ class CompatLayer:
         target = self._unwrapped_cmd(verb)
         if self.layer_name == "container-runtime":
             cmd.extend([*target, self._shim.as_posix()])
+            # Flatpak can reset DISPLAY to the desktop when pressure-vessel
+            # starts a subsandbox. Restore it inside the runtime.
+            if (
+                os.environ.get("UMU_PRESERVE_GAMESCOPE_DISPLAY") == "1"
+                and os.environ.get("container") == "flatpak"  # noqa: SIM112
+                and os.environ.get("GAMESCOPE_WAYLAND_DISPLAY")
+                and (display := os.environ.get("DISPLAY"))
+            ):
+                cmd.extend(["/usr/bin/env", f"DISPLAY={display}"])
         elif self.runtime is None:
             cmd.extend([self._shim.as_posix(), *target])
         else:
