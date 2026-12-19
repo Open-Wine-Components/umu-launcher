@@ -69,7 +69,7 @@ jobs:
           tar -cvzf umu-launcher-${{ env.VERSION }}.tar.gz umu-launcher-${{ env.VERSION }}
           mv umu-launcher-${{ env.VERSION }}.tar.gz ~/rpmbuild/SOURCES/
           rm -Rf umu-launcher-${{ env.VERSION }}/
-          wget https://github.com/3/urlliburllib3/releases/download/2.8.0/urllib3-2.8.0.tar.gz
+          wget https://github.com/urllib3/urllib3/releases/download/2.8.0/urllib3-2.8.0.tar.gz
           mv urllib3-2.8.0.tar.gz ~/rpmbuild/SOURCES/
           cd umu-launcher/
 
