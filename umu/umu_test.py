@@ -3903,6 +3903,32 @@ class TestGameLauncher(unittest.TestCase):
             "Expected unixuser -> steamuser",
         )
 
+    def test_setup_pfx_steamuser_username(self):
+        """Test setup_pfx when the Linux username is steamuser.
+
+        A new prefix should create the steamuser directory without trying to
+        symlink that path to itself.
+        """
+        mock_user = Mock()
+        mock_user.pw_name = "steamuser"
+
+        with patch("umu.umu_run.getpwuid", return_value=mock_user):
+            result = umu_run.setup_pfx(Path(self.test_file))
+
+        steamuser = Path(self.test_file).joinpath("drive_c/users/steamuser")
+        self.assertIsNone(
+            result,
+            "Expected None when creating a prefix for a steamuser account",
+        )
+        self.assertTrue(
+            steamuser.is_dir(),
+            "Expected steamuser to be created",
+        )
+        self.assertFalse(
+            steamuser.is_symlink(),
+            "Expected steamuser not to be a self-symlink",
+        )
+
     def test_setup_pfx_symlinks(self):
         """Test setup_pfx for valid symlinks.
 
