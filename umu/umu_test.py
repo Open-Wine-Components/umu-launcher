@@ -25,7 +25,7 @@ from Xlib.xobject.drawable import Window
 
 sys.path.append(str(Path(__file__).parent.parent))
 
-from umu import __main__, umu_proton, umu_run, umu_runtime, umu_util, vdf
+from umu import __main__, umu_consts, umu_proton, umu_run, umu_runtime, umu_util, vdf
 
 
 class TestGameLauncher(unittest.TestCase):
@@ -2334,6 +2334,42 @@ class TestGameLauncher(unittest.TestCase):
 
         latest.rmdir()
         Path(f"{latest}.sha512sum").unlink()
+
+    def test_relocated_steam_compat_dir(self):
+        """Prefer a working Steam install link, with the XDG location as fallback."""
+        with (
+            TemporaryDirectory() as tmp,
+            patch.object(Path, "home", return_value=Path(tmp)),
+        ):
+            home = Path(tmp)
+            data = home / "data"
+            fallback = data / "Steam" / "compatibilitytools.d"
+            links = home / ".steam"
+            links.mkdir()
+            client = home / "Steam Library"
+            (links / "root").symlink_to(client)
+            self.assertEqual(umu_consts._steam_compat_dir(data), fallback)
+            client.mkdir()
+            self.assertEqual(umu_consts._steam_compat_dir(data), fallback)
+            (client / "steamapps").mkdir()
+            self.assertEqual(
+                umu_consts._steam_compat_dir(data), client / "compatibilitytools.d"
+            )
+            (links / "root").rename(links / "steam")
+            self.assertEqual(
+                umu_consts._steam_compat_dir(data), client / "compatibilitytools.d"
+            )
+            primary = home / "primary"
+            (primary / "steamapps").mkdir(parents=True)
+            (links / "root").symlink_to(primary)
+            compat = umu_consts._steam_compat_dir(data)
+            self.assertEqual(compat, primary / "compatibilitytools.d")
+
+            build = primary / "compatibilitytools.d" / "GE-Proton9-7"
+            build.mkdir(parents=True)
+            with patch.dict(os.environ, PROTONPATH="GE-Proton"):
+                umu_proton._get_from_compat(self.env, (self.test_umu_compat, compat))
+                self.assertEqual(self.env["PROTONPATH"], str(build))
 
     def test_steamcompat_nodir(self):
         """Test _get_from_compat when Proton doesn't exist in compat dir.
