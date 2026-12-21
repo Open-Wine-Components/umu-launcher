@@ -13,7 +13,7 @@ from importlib.util import find_spec
 from pathlib import Path
 from pwd import getpwuid
 from shutil import copy, copytree, move, rmtree
-from subprocess import CompletedProcess  # nosec B404
+from subprocess import CompletedProcess, run  # nosec B404
 from tempfile import NamedTemporaryFile, TemporaryDirectory, TemporaryFile, gettempdir
 from unittest.mock import MagicMock, Mock, patch
 
@@ -1762,6 +1762,55 @@ class TestGameLauncher(unittest.TestCase):
             self.assertTrue(shim.is_file(), f"Expected '{shim}' to be a file")
             # Ensure there's data
             self.assertTrue(shim.stat().st_size > 0, f"Expected '{shim}' to have data")
+
+    def test_flatpak_gamescope_display(self):
+        """The shim restores the outer display after Flatpak resets it."""
+        shim = self.test_user_share / "umu-shim"
+        umu_runtime.create_shim(shim)
+        outer = {
+            "container": "flatpak",
+            "GAMESCOPE_WAYLAND_DISPLAY": "gamescope-0",
+            "DISPLAY": ":7",
+            "RUNTIMEPATH": "steamrt3",
+        }
+        opt_in = {"UMU_PRESERVE_GAMESCOPE_DISPLAY": "1"}
+        for changes, expected in (
+            (opt_in, ":7"),
+            ({}, ":0"),
+            ({"UMU_PRESERVE_GAMESCOPE_DISPLAY": "0"}, ":0"),
+            (opt_in | {"container": "podman"}, ":0"),
+            (opt_in | {"GAMESCOPE_WAYLAND_DISPLAY": ""}, ":0"),
+            (opt_in | {"DISPLAY": ""}, ":0"),
+        ):
+            with (
+                self.subTest(changes=changes),
+                patch.dict(os.environ, outer | changes, clear=True),
+            ):
+                env = self.env.copy()
+                env["PROTONPATH"] = str(self.test_proton_dir)
+                env["WINEPREFIX"] = str(self.test_winepfx)
+                umu_run.set_env(env, (self.test_exe, []))
+                env["DISPLAY"] = ":0"
+                result = run(  # nosec B603
+                    [shim, "/usr/bin/env"],
+                    env=env,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertIn(f"DISPLAY={expected}", result.stdout.splitlines())
+                self.assertNotIn("UMU_GAMESCOPE_DISPLAY=", result.stdout)
+
+    def test_refresh_shim(self):
+        """Update an old shim once and reuse it on later launches."""
+        shim = self.test_user_share / "umu-shim"
+        shim.write_text('#!/bin/sh\nexec "$@"\n', encoding="utf-8")
+        shim.chmod(0o700)
+        umu_runtime.create_shim(shim)
+        self.assertIn("UMU_GAMESCOPE_DISPLAY", shim.read_text(encoding="utf-8"))
+        inode = shim.stat().st_ino
+        umu_runtime.create_shim(shim)
+        self.assertEqual(shim.stat().st_ino, inode)
 
     def test_run_command(self):
         """Test run_command."""
