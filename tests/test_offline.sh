@@ -1,7 +1,9 @@
 #!/usr/bin/env sh
 
 tmp=$(mktemp)
-name=$(curl -L "https://api.github.com/repos/Open-Wine-Components/umu-proton/releases/latest" | jq .assets[1].name | tr -d '"')
+# The x86_64 archive: releases also carry aarch64 builds, so its position varies
+asset=$(curl -L "https://api.github.com/repos/Open-Wine-Components/umu-proton/releases/latest" | jq -c '[.assets[] | select(.name | endswith("-x86_64.tar.gz"))][0]')
+name=$(echo "$asset" | jq -r .name)
 
 # Ensure the Proton directory doesn't exist
 rm "$name"
@@ -9,7 +11,7 @@ rm "$name"
 # Download runtime
 version=$(curl -L "https://repo.steampowered.com/steamrt3/images/latest-container-runtime-public-beta.txt" | tr -d "\n")
 curl -LJO "https://repo.steampowered.com/steamrt3/images/$version/SteamLinuxRuntime_sniper.tar.xz"
-url=$(curl -L "https://api.github.com/repos/Open-Wine-Components/umu-proton/releases/latest" | jq .assets[1].browser_download_url | tr -d '"')
+url=$(echo "$asset" | jq -r .browser_download_url)
 
 # Download Proton
 curl -LJO "$url"
