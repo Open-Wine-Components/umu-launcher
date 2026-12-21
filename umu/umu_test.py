@@ -2,6 +2,7 @@ import argparse
 import hashlib
 import os
 import re
+import runpy
 import sys
 import tarfile
 import unittest
@@ -4064,6 +4065,31 @@ class TestGameLauncher(unittest.TestCase):
         self.skipTest("Exits cleanly")
         with self.assertRaises(SystemExit):
             __main__.parse_args()
+
+    def test_cli_exception_status(self):
+        """A launcher error must not look like a successful run."""
+        with (
+            patch("sys.argv", ["umu-run", self.test_exe]),
+            patch.object(
+                umu_run, "umu_run", side_effect=FileNotFoundError("missing tool")
+            ) as run,
+            patch("umu.umu_log.log.exception") as log_error,
+            self.assertRaises(SystemExit) as result,
+        ):
+            runpy.run_path(__main__.__file__, run_name="__main__")
+        run.assert_called_once()
+        log_error.assert_called_once()
+        self.assertEqual(result.exception.code, 1)
+
+    def test_cli_command_status(self):
+        """Preserve a nonzero command exit status."""
+        with (
+            patch("sys.argv", ["umu-run", self.test_exe]),
+            patch.object(umu_run, "umu_run", return_value=23),
+            self.assertRaises(SystemExit) as result,
+        ):
+            runpy.run_path(__main__.__file__, run_name="__main__")
+        self.assertEqual(result.exception.code, 23)
 
     def test_parse_args(self):
         """Test parse_args."""
