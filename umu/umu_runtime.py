@@ -36,17 +36,14 @@ SessionPools = tuple[ThreadPoolExecutor, PoolManager]
 
 
 def create_shim(file_path: Path):
-    """Create a shell script shim at the specified file path.
-
-    This script sets the DISPLAY environment variable if certain conditions
-    are met and executes the passed command.
-
-    Args:
-        file_path (Path, optional): The path where the shim script will be created.
-
-    """
+    """Create or update the shim that sets DISPLAY inside the runtime."""
     script_content = (
         "#!/bin/sh\n"
+        "\n"
+        'if [ -n "${UMU_GAMESCOPE_DISPLAY}" ]; then\n'
+        '    export DISPLAY="${UMU_GAMESCOPE_DISPLAY}"\n'
+        "fi\n"
+        "unset UMU_GAMESCOPE_DISPLAY\n"
         "\n"
         'if [ "${XDG_CURRENT_DESKTOP}" = "gamescope" ] || [ "${XDG_SESSION_DESKTOP}" = "gamescope" ]; then\n'
         "    # Check if STEAM_MULTIPLE_XWAYLANDS is set to 1\n"
@@ -61,8 +58,15 @@ def create_shim(file_path: Path):
         "# Execute the passed command\n"
         'exec "$@"\n'
     )
-    file_path.write_text(script_content, encoding="utf-8")
-    file_path.chmod(0o700)
+    if file_path.is_file() and file_path.read_bytes() == script_content.encode():
+        return
+
+    # Another launch may be running the old shim while we update it.
+    with TemporaryDirectory(dir=file_path.parent) as tmp:
+        shim = Path(tmp) / file_path.name
+        shim.write_text(script_content, encoding="utf-8")
+        shim.chmod(0o700)
+        shim.replace(file_path)
 
 
 def _install_umu(
@@ -667,15 +671,6 @@ class CompatLayer:
         target = self._unwrapped_cmd(verb)
         if self.layer_name == "container-runtime":
             cmd.extend([*target, self._shim.as_posix()])
-            # Flatpak can reset DISPLAY to the desktop when pressure-vessel
-            # starts a subsandbox. Restore it inside the runtime.
-            if (
-                os.environ.get("UMU_PRESERVE_GAMESCOPE_DISPLAY") == "1"
-                and os.environ.get("container") == "flatpak"  # noqa: SIM112
-                and os.environ.get("GAMESCOPE_WAYLAND_DISPLAY")
-                and (display := os.environ.get("DISPLAY"))
-            ):
-                cmd.extend(["/usr/bin/env", f"DISPLAY={display}"])
         elif self.runtime is None:
             cmd.extend([self._shim.as_posix(), *target])
         else:

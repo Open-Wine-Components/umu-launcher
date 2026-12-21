@@ -323,6 +323,16 @@ def set_env(
     env["UMU_NO_PROTON"] = os.environ.get("UMU_NO_PROTON") or ""
     env["RUNTIMEPATH"] = runtime_path
 
+    # Flatpak can reset DISPLAY when pressure-vessel starts a subsandbox.
+    # Save Gamescope's display for umu-shim to restore inside the runtime.
+    env["UMU_GAMESCOPE_DISPLAY"] = ""
+    if (
+        os.environ.get("UMU_PRESERVE_GAMESCOPE_DISPLAY") == "1"
+        and os.environ.get("container") == "flatpak"  # noqa: SIM112
+        and os.environ.get("GAMESCOPE_WAYLAND_DISPLAY")
+    ):
+        env["UMU_GAMESCOPE_DISPLAY"] = os.environ.get("DISPLAY", "")
+
     return env
 
 
@@ -1024,12 +1034,11 @@ def umu_run(args: Namespace | tuple[str, list[str]]) -> int:
             except Exception as e:
                 log.exception(e)
 
-        # Restore shim if missing
-        if not UMU_LOCAL.joinpath("umu-shim").is_file():
-            create_shim(UMU_LOCAL / "umu-shim")
+        shim = UMU_LOCAL / "umu-shim"
+        create_shim(shim)
 
         protonpath: Path = Path(env["PROTONPATH"]).expanduser().resolve(strict=True)
-        layer = CompatLayer(protonpath, UMU_LOCAL.joinpath("umu-shim"))
+        layer = CompatLayer(protonpath, shim)
 
         # Prepare the prefix
         if layer.is_proton:
