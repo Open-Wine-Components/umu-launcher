@@ -3492,6 +3492,22 @@ class TestGameLauncher(unittest.TestCase):
                 "Expected STEAM_COMPAT_MOUNTS to be set",
             )
 
+    def test_set_env_steam_client_path(self):
+        """Only forward a Steam client path explicitly provided by the caller."""
+        key = "STEAM_COMPAT_CLIENT_INSTALL_PATH"
+        self.env["WINEPREFIX"] = str(self.test_winepfx)
+        self.env["PROTONPATH"] = str(self.test_proton_dir)
+        with patch.dict(os.environ, RUNTIMEPATH="steamrt4"):
+            for value in ("Steam Library/Игры", "", None):
+                with self.subTest(value=value):
+                    if value is None:
+                        os.environ.pop(key, None)
+                    else:
+                        os.environ[key] = str(Path.home() / value) if value else ""
+                    env = umu_run.set_env(self.env.copy(), ("createprefix", []))
+                    self.assertEqual(env[key], os.environ.get(key, ""))
+                    self.assertEqual(env["STEAM_COMPAT_INSTALL_PATH"], "")
+
     def test_set_env(self):
         """Test set_env.
 
