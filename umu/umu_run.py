@@ -869,6 +869,7 @@ def umu_run(args: Namespace | tuple[str, list[str]]) -> int:
         "STEAM_COMPAT_SHADER_PATH": "",
         "STEAM_COMPAT_LAUNCHER_SERVICE": "",
         "FONTCONFIG_PATH": "",
+        "FONTCONFIG_FILE": "",
         "EXE": "",
         "SteamAppId": "",
         "SteamGameId": "",
