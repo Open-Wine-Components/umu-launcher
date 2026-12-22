@@ -745,6 +745,19 @@ def run_command(command: tuple[Path | str, ...]) -> int:
     signal.signal(signal.SIGTERM, signal_handler)
     signal.signal(signal.SIGINT, signal_handler)
 
+    if os.environ.get("UMU_PROOT_NEXT_BIND_XDG_RUNTIME_DIR") == "1":
+        proot_bin = which("proot-next") or which("proot")
+        xdg_runtime = os.environ.get("XDG_RUNTIME_DIR")
+        if proot_bin and xdg_runtime:
+            bwrap_dir = Path(xdg_runtime) / "bwrap"
+            bwrap_dir.mkdir(parents=True, exist_ok=True)
+            command = (
+                proot_bin,
+                "--bind",
+                f"{bwrap_dir}:/run/user/{os.getuid()}/bwrap",
+                *command,
+            )
+
     # command is constructed by the launcher logic; shell is not used.
     with Popen(command, start_new_session=True, cwd=cwd) as proc:  # nosec B603
         ret = run_in_steammode(proc) if is_steammode else proc.wait()
@@ -856,6 +869,7 @@ def umu_run(args: Namespace | tuple[str, list[str]]) -> int:
         "STEAM_COMPAT_SHADER_PATH": "",
         "STEAM_COMPAT_LAUNCHER_SERVICE": "",
         "FONTCONFIG_PATH": "",
+        "FONTCONFIG_FILE": "",
         "EXE": "",
         "SteamAppId": "",
         "SteamGameId": "",
@@ -877,6 +891,13 @@ def umu_run(args: Namespace | tuple[str, list[str]]) -> int:
 
     # Ensure base runtime directory exists.
     UMU_LOCAL.mkdir(parents=True, exist_ok=True)
+    fc_file = UMU_LOCAL.joinpath("fonts.conf")
+    if not fc_file.is_file():
+        fc_file.write_text(
+            '<fontconfig><cachedir prefix="xdg">fontconfig</cachedir></fontconfig>\n',
+            encoding="utf-8",
+        )
+    env["FONTCONFIG_FILE"] = str(fc_file)
 
     if isinstance(args, Namespace):
         env, opts = set_env_toml(env, args)
