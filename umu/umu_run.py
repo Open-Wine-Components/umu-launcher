@@ -891,6 +891,13 @@ def umu_run(args: Namespace | tuple[str, list[str]]) -> int:
 
     # Ensure base runtime directory exists.
     UMU_LOCAL.mkdir(parents=True, exist_ok=True)
+    fc_file = UMU_LOCAL.joinpath("fonts.conf")
+    if not fc_file.is_file():
+        fc_file.write_text(
+            '<fontconfig><cachedir prefix="xdg">fontconfig</cachedir></fontconfig>\n',
+            encoding="utf-8",
+        )
+    env["FONTCONFIG_FILE"] = str(fc_file)
 
     if isinstance(args, Namespace):
         env, opts = set_env_toml(env, args)
