@@ -4121,6 +4121,25 @@ class TestGameLauncher(unittest.TestCase):
                 result, Namespace, "Expected a Namespace from parse_arg"
             )
 
+    def test_drop_host_gdk_backend(self):
+        """Test that Windows programs don't get the host's GDK_BACKEND."""
+        with patch.dict(os.environ, {"GDK_BACKEND": "x11"}):
+            os.environ.pop("UMU_NO_PROTON", None)
+            umu_run._drop_host_gdk_backend()
+            self.assertNotIn("GDK_BACKEND", os.environ)
+
+        # Nothing to drop
+        with patch.dict(os.environ):
+            os.environ.pop("GDK_BACKEND", None)
+            umu_run._drop_host_gdk_backend()
+            self.assertNotIn("GDK_BACKEND", os.environ)
+
+    def test_keep_host_gdk_backend_noproton(self):
+        """Test that native programs keep the host's GDK_BACKEND."""
+        with patch.dict(os.environ, {"GDK_BACKEND": "x11", "UMU_NO_PROTON": "1"}):
+            umu_run._drop_host_gdk_backend()
+            self.assertEqual(os.environ["GDK_BACKEND"], "x11")
+
     def test_env_nowine_noproton(self):
         """Test check_env when configured to not use Proton.
 
