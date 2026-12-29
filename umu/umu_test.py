@@ -3512,6 +3512,7 @@ class TestGameLauncher(unittest.TestCase):
         # WINEPREFIX= PROTONPATH= GAMEID= STORE= PROTON_VERB= umu_run ...
         with (
             patch("sys.argv", ["", self.test_exe]),
+            patch.dict(os.environ, {"STEAM_COMPAT_MOUNTS": ""}),
             ThreadPoolExecutor() as thread_pool,
         ):
             os.environ["WINEPREFIX"] = self.test_file
@@ -3598,7 +3599,9 @@ class TestGameLauncher(unittest.TestCase):
             )
             self.assertEqual(
                 self.env["STEAM_COMPAT_MOUNTS"],
-                self.env["STEAM_COMPAT_TOOL_PATHS"],
+                self.env["STEAM_COMPAT_TOOL_PATHS"]
+                + ":"
+                + Path.home().joinpath(".local", "share", "umu").as_posix(),
                 "Expected STEAM_COMPAT_MOUNTS to be set",
             )
 
@@ -3616,6 +3619,7 @@ class TestGameLauncher(unittest.TestCase):
         # WINEPREFIX= PROTONPATH= GAMEID= STORE= PROTON_VERB= umu_run ...
         with (
             patch("sys.argv", ["", test_str]),
+            patch.dict(os.environ, {"STEAM_COMPAT_MOUNTS": ""}),
             ThreadPoolExecutor() as thread_pool,
         ):
             os.environ["WINEPREFIX"] = self.test_file
@@ -3710,7 +3714,9 @@ class TestGameLauncher(unittest.TestCase):
             )
             self.assertEqual(
                 self.env["STEAM_COMPAT_MOUNTS"],
-                self.env["STEAM_COMPAT_TOOL_PATHS"],
+                self.env["STEAM_COMPAT_TOOL_PATHS"]
+                + ":"
+                + Path.home().joinpath(".local", "share", "umu").as_posix(),
                 "Expected STEAM_COMPAT_MOUNTS to be set",
             )
 
@@ -3727,6 +3733,7 @@ class TestGameLauncher(unittest.TestCase):
         # WINEPREFIX= PROTONPATH= GAMEID= STORE= PROTON_VERB= umu_run ...
         with (
             patch("sys.argv", ["", self.test_exe]),
+            patch.dict(os.environ, {"STEAM_COMPAT_MOUNTS": ""}),
             ThreadPoolExecutor() as thread_pool,
         ):
             os.environ["WINEPREFIX"] = self.test_file
@@ -3827,7 +3834,9 @@ class TestGameLauncher(unittest.TestCase):
             )
             self.assertEqual(
                 self.env["STEAM_COMPAT_MOUNTS"],
-                self.env["STEAM_COMPAT_TOOL_PATHS"],
+                self.env["STEAM_COMPAT_TOOL_PATHS"]
+                + ":"
+                + Path.home().joinpath(".local", "share", "umu").as_posix(),
                 "Expected STEAM_COMPAT_MOUNTS to be set",
             )
 
@@ -3857,6 +3866,7 @@ class TestGameLauncher(unittest.TestCase):
         # GAMEID= umu_run winetricks ...
         with (
             patch("sys.argv", ["", "winetricks", verb]),
+            patch.dict(os.environ, {"STEAM_COMPAT_MOUNTS": ""}),
             ThreadPoolExecutor() as thread_pool,
         ):
             os.environ["WINEPREFIX"] = self.test_file
@@ -3954,7 +3964,9 @@ class TestGameLauncher(unittest.TestCase):
             )
             self.assertEqual(
                 self.env["STEAM_COMPAT_MOUNTS"],
-                self.env["STEAM_COMPAT_TOOL_PATHS"],
+                self.env["STEAM_COMPAT_TOOL_PATHS"]
+                + ":"
+                + Path.home().joinpath(".local", "share", "umu").as_posix(),
                 "Expected STEAM_COMPAT_MOUNTS to be set",
             )
 
@@ -3966,6 +3978,67 @@ class TestGameLauncher(unittest.TestCase):
 
         if test_dir.exists():
             rmtree(test_dir)
+
+    def test_set_env_compat_mounts_umu_local(self):
+        """Test set_env includes UMU_LOCAL in STEAM_COMPAT_MOUNTS."""
+        custom_umu_local = Path("/custom/drive/umu")
+        proton_path = Path(self.test_file).expanduser().resolve().as_posix()
+
+        for runtime in (self.test_runtime_default[1], ""):
+            env = dict(self.env)
+            env["WINEPREFIX"] = self.test_file
+            env["PROTONPATH"] = self.test_file
+            env["GAMEID"] = "umu-default"
+            with (
+                patch.object(umu_run, "UMU_LOCAL", custom_umu_local),
+                patch.dict(
+                    os.environ,
+                    {"RUNTIMEPATH": runtime, "STEAM_COMPAT_MOUNTS": ""},
+                ),
+            ):
+                umu_run.set_env(env, (self.test_exe, []))
+
+            expected_tools = (
+                f"{proton_path}:{custom_umu_local}/{runtime}"
+                if runtime
+                else proton_path
+            )
+            self.assertEqual(
+                env["STEAM_COMPAT_TOOL_PATHS"],
+                expected_tools,
+                "Expected STEAM_COMPAT_TOOL_PATHS to stay unchanged",
+            )
+            self.assertEqual(
+                env["STEAM_COMPAT_MOUNTS"],
+                f"{expected_tools}:{custom_umu_local}",
+                "Expected UMU_LOCAL to be included in STEAM_COMPAT_MOUNTS",
+            )
+
+    def test_set_env_compat_mounts_preserves_user(self):
+        """Test set_env preserves and deduplicates user STEAM_COMPAT_MOUNTS."""
+        custom_umu_local = Path("/custom/drive/umu")
+        proton_path = Path(self.test_file).expanduser().resolve().as_posix()
+        runtime = self.test_runtime_default[1]
+        env = dict(self.env)
+        env["WINEPREFIX"] = self.test_file
+        env["PROTONPATH"] = self.test_file
+        env["GAMEID"] = "umu-default"
+
+        user_mounts = f":/extra/one::{custom_umu_local}:/extra/two:/extra/one:"
+        with (
+            patch.object(umu_run, "UMU_LOCAL", custom_umu_local),
+            patch.dict(
+                os.environ,
+                {"RUNTIMEPATH": runtime, "STEAM_COMPAT_MOUNTS": user_mounts},
+            ),
+        ):
+            umu_run.set_env(env, (self.test_exe, []))
+
+        self.assertEqual(
+            env["STEAM_COMPAT_MOUNTS"],
+            f"{proton_path}:{custom_umu_local}/{runtime}:{custom_umu_local}:/extra/one:/extra/two",
+            "Expected user STEAM_COMPAT_MOUNTS to be preserved and deduplicated",
+        )
 
     def test_setup_pfx_mv(self):
         """Test setup_pfx when moving the WINEPREFIX after creating it.
