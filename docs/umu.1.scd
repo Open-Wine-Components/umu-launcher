@@ -171,6 +171,11 @@ _UMU_RUNTIME_UPDATE_
 
 	Set _0_ to disable updates.
 
+_UMU_PRESERVE_GAMESCOPE_DISPLAY_
+	In a Flatpak, set _1_ if *gamescope -- umu-run* opens the game outside
+	Gamescope. The shim restores Gamescope's _DISPLAY_ before starting the
+	game. The Steam Linux Runtime must be able to reach Gamescope's X11 server.
+
 _UMU_NO_PROTON_
 	Optional. Runs the executable natively within the Steam Linux Runtime. Intended for native Linux games.
 
