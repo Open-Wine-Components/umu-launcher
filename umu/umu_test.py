@@ -1,5 +1,6 @@
 import argparse
 import hashlib
+import io
 import os
 import re
 import sys
@@ -9,14 +10,17 @@ from argparse import Namespace
 from array import array
 from collections.abc import Generator
 from concurrent.futures import ThreadPoolExecutor
+from http import HTTPStatus
 from importlib.util import find_spec
 from pathlib import Path
 from pwd import getpwuid
 from shutil import copy, copytree, move, rmtree
 from subprocess import CompletedProcess  # nosec B404
 from tempfile import NamedTemporaryFile, TemporaryDirectory, TemporaryFile, gettempdir
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import ANY, MagicMock, Mock, patch
 
+from urllib3 import PoolManager, Retry
+from urllib3.exceptions import HTTPError, MaxRetryError, ReadTimeoutError
 from Xlib.display import Display
 from Xlib.error import DisplayConnectionError
 from Xlib.protocol.rq import Event
@@ -1516,72 +1520,98 @@ class TestGameLauncher(unittest.TestCase):
             )
 
     def test_setup_umu_update(self):
-        """Test setup_umu when updating the runtime."""
-        result = MagicMock()
-
-        # Mock a new install
-        with TemporaryDirectory() as file:
-            # Populate our fake $XDG_DATA_HOME/umu
-            mock_subdir = Path(file, self.test_runtime_default[1])
-            mock_subdir.mkdir()
-            mock_subdir.joinpath("umu").touch()
-            # Marker indicates a completed install (new logic)
-            mock_subdir.joinpath(".installed.ok").touch()
-            # Mock the runtime ver
-            mock_runtime_ver = ("sniper", "steamrt3", "1628350")
-            # Mock our thread and conn pool
-            mock_session_pools = (MagicMock(), MagicMock())
-            with patch.object(umu_runtime, "_update_umu"):
-                result = umu_runtime.setup_umu(
-                    mock_subdir,
-                    mock_runtime_ver,
-                    mock_session_pools,
-                )
-            self.assertTrue(result is None, f"Expected None, received {result}")
+        """Check an installed runtime for updates by default."""
+        os.environ.pop("UMU_RUNTIME_UPDATE", None)
+        umu_runtime.write_install_marker(self.test_local_share)
+        response = self.test_session_pools[1].request.return_value
+        response.status = 200
+        response.data = b"3.0.20260415.224995\n"
+        with patch.object(umu_runtime, "_update_umu") as update:
+            umu_runtime.setup_umu(
+                self.test_local_share, self.test_runtime_default, self.test_session_pools
+            )
+        update.assert_called_once_with(
+            self.test_local_share,
+            self.test_runtime_default,
+            "3.0.20260415.224995",
+            self.test_session_pools,
+        )
 
     def test_setup_umu_noupdate(self):
-        """Test setup_umu when setting runtime updates are disabled."""
-        result = MagicMock()
+        """Skip the version request for an installed runtime with updates disabled."""
         os.environ["UMU_RUNTIME_UPDATE"] = "0"
+        umu_runtime.write_install_marker(self.test_local_share)
+        umu_runtime.setup_umu(
+            self.test_local_share, self.test_runtime_default, self.test_session_pools
+        )
+        self.test_session_pools[1].request.assert_not_called()
 
-        # Mock a new install
-        with TemporaryDirectory() as file:
-            # Populate our fake $XDG_DATA_HOME/umu
-            mock_subdir = Path(file, self.test_runtime_default[1])
-            mock_subdir.mkdir()
-            mock_subdir.joinpath("umu").touch()
-            # Mock the runtime ver
-            mock_runtime_ver = ("sniper", "steamrt3", "1628350")
-            # Mock our thread and conn pool
-            mock_session_pools = (MagicMock(), MagicMock())
-            with patch.object(umu_runtime, "_restore_umu"):
-                result = umu_runtime.setup_umu(
-                    mock_subdir,
-                    mock_runtime_ver,
-                    mock_session_pools,
-                )
-            self.assertTrue(result is None, f"Expected None, received {result}")
+    def test_setup_umu_legacy_noupdate(self):
+        """Verify an older runtime before skipping the version request."""
+        os.environ["UMU_RUNTIME_UPDATE"] = "0"
+        with patch.object(umu_runtime, "check_runtime", return_value=0) as verify:
+            umu_runtime.setup_umu(
+                self.test_local_share, self.test_runtime_default, self.test_session_pools
+            )
+        verify.assert_called_once_with(self.test_local_share, self.test_runtime_default)
+        self.assertTrue(umu_util.has_runtime_installed(self.test_local_share))
+        self.test_session_pools[1].request.assert_not_called()
 
     def test_setup_umu(self):
-        """Test setup_umu on new install."""
-        result = MagicMock()
+        """Install a missing runtime even when updates are disabled."""
+        os.environ["UMU_RUNTIME_UPDATE"] = "0"
+        response = self.test_session_pools[1].request.return_value
+        response.status = 200
+        response.data = b"3.0.20260415.224995\n"
+        with patch.object(umu_runtime, "_restore_umu") as restore:
+            umu_runtime.setup_umu(
+                self.test_local_share, self.test_runtime_default, self.test_session_pools
+            )
+        self.test_session_pools[1].request.assert_called_once()
+        restore.assert_called_once_with(
+            self.test_local_share,
+            self.test_runtime_default,
+            "3.0.20260415.224995",
+            self.test_session_pools,
+            ANY,
+        )
 
-        # Mock a new install
-        with TemporaryDirectory() as file:
-            mock_subdir = Path(file, self.test_runtime_default[1])
-            mock_subdir.mkdir()
-            mock_subdir.joinpath("umu").touch()
-            # Mock the runtime ver
-            mock_runtime_ver = ("sniper", "steamrt3", "1628350")
-            # Mock our thread and conn pool
-            mock_session_pools = (MagicMock(), MagicMock())
-            with patch.object(umu_runtime, "_restore_umu"):
-                result = umu_runtime.setup_umu(
-                    mock_subdir,
-                    mock_runtime_ver,
-                    mock_session_pools,
+    def test_setup_umu_concurrent_install(self):
+        """Use the current installation state after the version request."""
+        local = self.test_local_share
+        marker = umu_util.marker_path(local)
+
+        def change_marker(_method, _url):
+            if marker.exists():
+                marker.unlink()
+            else:
+                umu_runtime.write_install_marker(local)
+            return Mock(status=200, data=b"3.0.20260415.224995\n")
+
+        request = self.test_session_pools[1].request
+        request.side_effect = change_marker
+        for updates, installed, expected in (
+            ("1", False, "update"),
+            ("0", False, None),
+            ("1", True, "restore"),
+        ):
+            with (
+                self.subTest(updates=updates, installed=installed),
+                patch.object(umu_runtime, "_update_umu") as update,
+                patch.object(umu_runtime, "_restore_umu") as restore,
+            ):
+                os.environ["UMU_RUNTIME_UPDATE"] = updates
+                if installed:
+                    umu_runtime.write_install_marker(local)
+                else:
+                    marker.unlink(missing_ok=True)
+                request.reset_mock()
+                umu_runtime.setup_umu(
+                    local, self.test_runtime_default, self.test_session_pools
                 )
-            self.assertTrue(result is None, f"Expected None, received {result}")
+                request.assert_called_once()
+                self.assertEqual(update.called, expected == "update")
+                self.assertEqual(restore.called, expected == "restore")
 
     def test_write_file_chunks_none(self):
         """Test write_file_chunks when not passing a chunk size."""
@@ -1604,6 +1634,198 @@ class TestGameLauncher(unittest.TestCase):
             # Pass a buffered reader as our fake http response
             umu_util.write_file_chunks(mock_file, file2, hasher, chunk_size)
             self.assertTrue(hasher.digest(), "Expected hashed data > 0, received 0")
+
+    def _make_resp(self, data, status=200, fail_after=None):
+        """Create a fake streamed response that can break part way through."""
+        stream = io.BytesIO(data)
+        resp = MagicMock()
+        resp.status = status
+
+        def readinto(buffer):
+            if fail_after is not None and stream.tell() >= fail_after:
+                raise ReadTimeoutError(None, None, "Read timed out.")
+            if fail_after is not None:
+                return stream.readinto(memoryview(buffer)[: fail_after - stream.tell()])
+            return stream.readinto(buffer)
+
+        resp.readinto = readinto
+        return resp
+
+    @patch.object(umu_util, "sleep")
+    def test_write_file_chunks_resumable(self, _):
+        """Test write_file_chunks_resumable resuming after a read timeout."""
+        data = os.urandom(1000)
+        requests = []
+
+        def reopen(headers):
+            requests.append(headers)
+            start = int(headers["Range"].removeprefix("bytes=").removesuffix("-"))
+            return self._make_resp(data[start:], HTTPStatus.PARTIAL_CONTENT)
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp, "file.parts")
+            first = self._make_resp(data, fail_after=300)
+            hasher = umu_util.write_file_chunks_resumable(
+                path, first, hashlib.sha256(), reopen
+            )
+            self.assertEqual(path.read_bytes(), data, "Expected the whole file")
+            self.assertEqual(hasher.digest(), hashlib.sha256(data).digest())
+            self.assertEqual(requests, [{"Range": "bytes=300-"}])
+
+    @patch.object(umu_util, "sleep")
+    def test_write_file_chunks_resumable_range_ignored(self, _):
+        """Test write_file_chunks_resumable when the server ignores Range."""
+        data = os.urandom(1000)
+
+        def reopen(_):
+            return self._make_resp(data, HTTPStatus.OK)
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp, "file.parts")
+            first = self._make_resp(data, fail_after=300)
+            hasher = umu_util.write_file_chunks_resumable(
+                path, first, hashlib.sha256(), reopen
+            )
+            self.assertEqual(path.read_bytes(), data, "Expected no duplicated bytes")
+            self.assertEqual(hasher.digest(), hashlib.sha256(data).digest())
+
+    @patch.object(umu_util, "sleep")
+    def test_write_file_chunks_resumable_complete(self, _):
+        """Test write_file_chunks_resumable when the file was already complete."""
+        data = os.urandom(1000)
+
+        def reopen(_):
+            return self._make_resp(b"", HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp, "file.parts")
+            # The connection breaks after the last byte was written
+            first = self._make_resp(data, fail_after=len(data))
+            hasher = umu_util.write_file_chunks_resumable(
+                path, first, hashlib.sha256(), reopen
+            )
+            self.assertEqual(path.read_bytes(), data)
+            self.assertEqual(hasher.digest(), hashlib.sha256(data).digest())
+
+    @patch.object(umu_util, "sleep")
+    def test_write_file_chunks_resumable_reopen_fails(self, _):
+        """Test write_file_chunks_resumable retrying a failed reconnect."""
+        data = os.urandom(1000)
+        calls = []
+
+        def reopen(headers):
+            calls.append(headers)
+            if len(calls) == 1:
+                raise MaxRetryError(None, "https://example.com")
+            start = int(headers["Range"].removeprefix("bytes=").removesuffix("-"))
+            return self._make_resp(data[start:], HTTPStatus.PARTIAL_CONTENT)
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp, "file.parts")
+            first = self._make_resp(data, fail_after=300)
+            hasher = umu_util.write_file_chunks_resumable(
+                path, first, hashlib.sha256(), reopen
+            )
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(path.read_bytes(), data)
+            self.assertEqual(hasher.digest(), hashlib.sha256(data).digest())
+
+    @patch.object(umu_util, "sleep")
+    def test_write_file_chunks_resumable_gives_up(self, _):
+        """Test write_file_chunks_resumable raising after the last attempt."""
+        data = os.urandom(1000)
+        calls = []
+
+        def reopen(headers):
+            calls.append(headers)
+            start = int(headers["Range"].removeprefix("bytes=").removesuffix("-"))
+            return self._make_resp(
+                data[start:], HTTPStatus.PARTIAL_CONTENT, fail_after=0
+            )
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp, "file.parts")
+            first = self._make_resp(data, fail_after=300)
+            with self.assertRaises(ReadTimeoutError):
+                umu_util.write_file_chunks_resumable(
+                    path, first, hashlib.sha256(), reopen, retries=2
+                )
+            self.assertEqual(len(calls), 2, "Expected one request per retry")
+            self.assertEqual(path.read_bytes(), data[:300], "Expected a resumable file")
+
+    @patch.object(umu_util, "sleep")
+    def test_write_file_chunks_resumable_bad_status(self, _):
+        """Test write_file_chunks_resumable not retrying an unexpected status."""
+        data = os.urandom(1000)
+        calls = []
+
+        def reopen(headers):
+            calls.append(headers)
+            return self._make_resp(b"", HTTPStatus.NOT_FOUND)
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp, "file.parts")
+            first = self._make_resp(data, fail_after=300)
+            with self.assertRaises(HTTPError):
+                umu_util.write_file_chunks_resumable(
+                    path, first, hashlib.sha256(), reopen
+                )
+            self.assertEqual(len(calls), 1, "Expected no retry for a 404")
+
+    @patch.object(umu_util, "sleep")
+    def test_write_file_chunks_resumable_no_retries(self, _):
+        """Test write_file_chunks_resumable with retries disabled."""
+        reopen = MagicMock()
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp, "file.parts")
+            first = self._make_resp(os.urandom(1000), fail_after=300)
+            with self.assertRaises(ReadTimeoutError):
+                umu_util.write_file_chunks_resumable(
+                    path, first, hashlib.sha256(), reopen, retries=0
+                )
+            reopen.assert_not_called()
+
+    def test_get_http_retries(self):
+        """Test get_http_retries with the pool settings from UMU_HTTP_RETRIES."""
+        self.assertEqual(umu_util.get_http_retries(PoolManager()), 3)
+        self.assertEqual(
+            umu_util.get_http_retries(PoolManager(retries=Retry(total=7))), 7
+        )
+        self.assertEqual(
+            umu_util.get_http_retries(PoolManager(retries=Retry(total=False))), 0
+        )
+
+    @patch.object(umu_util, "sleep")
+    def test_fetch_proton_resumes(self, _):
+        """Test _fetch_proton resuming a download that times out."""
+        data = os.urandom(1000)
+        digest = hashlib.sha512(data).hexdigest()
+        tarball = "UMU-Proton-9.0-1.tar.gz"
+        tar_url = f"https://example.com/{tarball}"
+        hash_url = f"https://example.com/{tarball}.sha512sum"
+        hash_resp = MagicMock()
+        hash_resp.status = HTTPStatus.OK
+        hash_resp.readline.side_effect = [f"{digest}  {tarball}\n".encode(), b""]
+        resp_first = self._make_resp(data, HTTPStatus.OK, fail_after=300)
+        resp_rest = self._make_resp(data[300:], HTTPStatus.PARTIAL_CONTENT)
+        http_pool = MagicMock()
+        http_pool.request.side_effect = [hash_resp, resp_first, resp_rest]
+        assets = ((f"{tarball}.sha512sum", hash_url), (tarball, tar_url))
+
+        with TemporaryDirectory() as tmp:
+            tmpfs, cache = Path(tmp, "tmpfs"), Path(tmp, "cache", "compat")
+            tmpfs.mkdir()
+            cache.mkdir(parents=True)
+            with patch.object(umu_proton, "UMU_CACHE", Path(tmp, "umu-cache")):
+                umu_proton._fetch_proton(
+                    {}, (tmpfs, cache), assets, (MagicMock(), http_pool)
+                )
+            self.assertEqual(tmpfs.joinpath(f"{tarball}.parts").read_bytes(), data)
+
+        resumed = http_pool.request.call_args_list[-1]
+        self.assertEqual(resumed.args[1], tar_url)
+        self.assertEqual(resumed.kwargs["headers"], {"Range": "bytes=300-"})
 
     def test_get_gamescope_baselayer_appid_err(self):
         """Test get_gamescope_baselayer_appid on error.
