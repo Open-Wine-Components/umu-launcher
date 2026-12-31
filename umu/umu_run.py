@@ -826,6 +826,17 @@ def _prepare_passthrough_runtime() -> None:
     os.environ["PROTONPATH"] = f"umu-{runtime.name}"
 
 
+def _drop_host_gdk_backend() -> None:
+    """Keep the host's GDK_BACKEND away from Windows programs.
+
+    GTK for Windows only has the win32 backend, so with a host value such as
+    x11 or wayland, Windows GTK programs exit without a window or a message.
+    Native programs, run with UMU_NO_PROTON=1, still get it.
+    """
+    if os.environ.get("UMU_NO_PROTON") != "1":
+        os.environ.pop("GDK_BACKEND", None)
+
+
 def umu_run(args: Namespace | tuple[str, list[str]]) -> int:
     """Prepare and run an executable within the Steam Runtime.
 
@@ -884,6 +895,7 @@ def umu_run(args: Namespace | tuple[str, list[str]]) -> int:
     else:
         opts = args[1]  # Reference the executable options
 
+    _drop_host_gdk_backend()
     _prepare_passthrough_runtime()
 
     # Test the network environment and fail early if the user is trying
