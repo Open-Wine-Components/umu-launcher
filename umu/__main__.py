@@ -100,3 +100,4 @@ if __name__ == "__main__":
             sys.exit(e.code)
     except BaseException as e:
         log.exception(e)
+        sys.exit(1)
