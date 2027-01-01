@@ -112,7 +112,9 @@ def setup_pfx(path: Path) -> None:
     if not wineuser.exists() and not steamuser.exists():
         # For new prefixes with our Proton: user -> steamuser
         steamuser.mkdir(parents=True)
-        wineuser.symlink_to("steamuser")
+        # Skip the symlink when the Linux user is already named steamuser
+        if wineuser != steamuser:
+            wineuser.symlink_to("steamuser")
     elif wineuser.is_dir() and not steamuser.exists():
         # When there's a user dir: steamuser -> user
         steamuser.symlink_to(unixuser)
