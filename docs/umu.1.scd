@@ -167,9 +167,9 @@ _PROTON_VERB_
 	Optional. Must be a valid Proton verb. Otherwise, defaults to _waitforexitandrun_.
 
 _UMU_RUNTIME_UPDATE_
-	Optional. Disables automatic updates to the *Steam Linux Runtime*[5].
+	Optional. Disables automatic updates to the *Steam Linux Runtime*[5] and *Proton*[2].
 
-	Set _0_ to disable updates.
+	Set _0_ to disable updates when a valid local installation already exists.
 
 _UMU_NO_PROTON_
 	Optional. Runs the executable natively within the Steam Linux Runtime. Intended for native Linux games.
