@@ -1,4 +1,5 @@
 import os
+from contextlib import suppress
 from enum import Enum
 from pathlib import Path
 
@@ -85,6 +86,17 @@ else:
         else Path.home().joinpath(".local", "share")
     )
 
+
+def _steam_compat_dir(data_home: Path) -> Path:
+    """Follow Steam's install symlinks when the client has been relocated."""
+    for name in ("root", "steam"):
+        link = Path.home() / ".steam" / name
+        with suppress(OSError):
+            if link.is_symlink() and (link / "steamapps").is_dir():
+                return link.resolve(strict=True) / "compatibilitytools.d"
+    return data_home / "Steam" / "compatibilitytools.d"
+
+
 # Temporary directory for downloaded resources moved from tmpfs
 UMU_CACHE: Path = XDG_CACHE_HOME.joinpath("umu")
 
@@ -101,7 +113,7 @@ if "UMU_FOLDERS_PATH" in os.environ:
 else:
     UMU_LOCAL: Path = XDG_DATA_HOME.joinpath("umu")
     UMU_COMPAT: Path = XDG_DATA_HOME.joinpath("umu", "compatibilitytools")
-    STEAM_COMPAT: Path = XDG_DATA_HOME.joinpath("Steam", "compatibilitytools.d")
+    STEAM_COMPAT: Path = _steam_compat_dir(XDG_DATA_HOME)
 
 # Constant defined in prctl.h
 # See prctl(2) for more details
