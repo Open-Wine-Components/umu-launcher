@@ -3967,6 +3967,346 @@ class TestGameLauncher(unittest.TestCase):
         if test_dir.exists():
             rmtree(test_dir)
 
+    def test_set_env_sanitizes_nix_shell_tmpdir(self):
+        """Test set_env sanitizes host /tmp subdirectories like nix-shell for containers."""
+        tmp_root = "/tmp"  # nosec B108
+        with TemporaryDirectory(prefix="nix-shell-", dir=tmp_root) as nix_tmp:
+            env = dict(self.env)
+            env["WINEPREFIX"] = str(self.test_winepfx.resolve())
+            env["PROTONPATH"] = str(self.test_proton_dir.resolve())
+            env["GAMEID"] = "umu-0"
+            env["PROTON_CRASH_REPORT_DIR"] = f"{nix_tmp}/umu_crashreports"
+
+            with patch.dict(
+                os.environ,
+                {
+                    "RUNTIMEPATH": self.test_runtime_default[1],
+                    "TMPDIR": nix_tmp,
+                    "TEMP": nix_tmp,
+                    "TMP": nix_tmp,
+                    "TEMPDIR": nix_tmp,
+                },
+                clear=False,
+            ):
+                umu_run.set_env(env, (self.test_exe, []))
+
+            for var in ("TMPDIR", "TEMP", "TMP", "TEMPDIR"):
+                self.assertEqual(
+                    env.get(var),
+                    tmp_root,
+                    f"Expected {var} pointing to '{nix_tmp}' to be sanitized to '/tmp'",
+                )
+            self.assertEqual(
+                env["PROTON_CRASH_REPORT_DIR"],
+                f"{tmp_root}/umu_crashreports",
+                "Expected PROTON_CRASH_REPORT_DIR under host /tmp subdir to be sanitized",
+            )
+
+    def test_set_env_sanitizes_invalid_and_unmounted_tmpdir(self):
+        """Test set_env sanitizes nonexistent, relative, reserved, and unshared TMPDIR values."""
+        tmp_root = "/tmp"  # nosec B108
+        existing_file = Path(self.test_file, "not_a_dir").resolve()
+        existing_file.touch()
+
+        fake_home = Path(self.test_file, "fake_home").resolve()
+        home_tmp = fake_home / "tmp"
+        home_tmp.mkdir(parents=True)
+
+        with TemporaryDirectory(prefix="nix-shell-", dir=tmp_root) as nix_tmp:
+            symlink_to_tmp = fake_home / "tmp_link"
+            symlink_to_tmp.symlink_to(nix_tmp)
+
+            cases: list[tuple[str, str, dict[str, str]]] = [
+                ("nonexistent_under_tmp", f"{tmp_root}/umu-nonexistent-tmpdir-687", {}),
+                ("nonexistent_outside_tmp", "/nonexistent-umu-root-687/tmp", {}),
+                ("relative_path", "relative/tmp", {}),
+                ("empty_string", "", {}),
+                ("regular_file", str(existing_file), {}),
+                ("reserved_usr", "/usr/share", {}),
+                ("reserved_etc", "/etc", {}),
+                ("reserved_run_nonexistent", "/run/user/1000/umu-custom-687", {}),
+                ("tmp_dotdot_traversal", f"{nix_tmp}/..", {}),
+                ("symlink_into_tmp_subdir", str(symlink_to_tmp), {}),
+                (
+                    "home_tmp_unshared_flag",
+                    str(home_tmp),
+                    {"HOME": str(fake_home), "PRESSURE_VESSEL_SHARE_HOME": "0"},
+                ),
+                (
+                    "home_tmp_custom_pv_home",
+                    str(home_tmp),
+                    {
+                        "HOME": str(fake_home),
+                        "PRESSURE_VESSEL_HOME": str(fake_home / "pv"),
+                    },
+                ),
+            ]
+
+            for label, bad_tmpdir, extra_env in cases:
+                with self.subTest(case=label):
+                    env = dict(self.env)
+                    env["WINEPREFIX"] = str(self.test_winepfx.resolve())
+                    env["PROTONPATH"] = str(self.test_proton_dir.resolve())
+                    env["GAMEID"] = "umu-0"
+
+                    patched = {
+                        "RUNTIMEPATH": self.test_runtime_default[1],
+                        "TMPDIR": bad_tmpdir,
+                        **extra_env,
+                    }
+                    with patch.dict(os.environ, patched, clear=False):
+                        umu_run.set_env(env, (self.test_exe, []))
+
+                    self.assertEqual(
+                        env.get("TMPDIR"),
+                        tmp_root,
+                        f"Expected TMPDIR='{bad_tmpdir}' ({label}) to be sanitized to '/tmp'",
+                    )
+
+        # Also verify an existing writable directory under /run (e.g. XDG_RUNTIME_DIR)
+        # is still sanitized because /run is container-private in pressure-vessel.
+        run_user_dir = Path(f"/run/user/{os.getuid()}")
+        if run_user_dir.is_dir() and os.access(run_user_dir, os.W_OK | os.X_OK):
+            with TemporaryDirectory(prefix="umu-test-", dir=run_user_dir) as run_tmp:
+                env = dict(self.env)
+                env["WINEPREFIX"] = str(self.test_winepfx.resolve())
+                env["PROTONPATH"] = str(self.test_proton_dir.resolve())
+                env["GAMEID"] = "umu-0"
+                with patch.dict(
+                    os.environ,
+                    {
+                        "RUNTIMEPATH": self.test_runtime_default[1],
+                        "TMPDIR": run_tmp,
+                    },
+                    clear=False,
+                ):
+                    umu_run.set_env(env, (self.test_exe, []))
+                self.assertEqual(
+                    env.get("TMPDIR"),
+                    tmp_root,
+                    f"Expected existing /run path '{run_tmp}' to be sanitized to '/tmp'",
+                )
+
+    def test_set_env_preserves_valid_container_tmpdir(self):
+        """Test set_env preserves unset and container-accessible TMPDIR values."""
+        tmp_root = "/tmp"  # nosec B108
+        var_tmp = "/var/tmp"  # nosec B108
+        fake_home = Path(self.test_file, "fake_home").resolve()
+        home_tmp = fake_home / "tmp"
+        home_tmp.mkdir(parents=True)
+
+        # 1. Unset temp vars should remain unset in env
+        env = dict(self.env)
+        env["WINEPREFIX"] = str(self.test_winepfx.resolve())
+        env["PROTONPATH"] = str(self.test_proton_dir.resolve())
+        env["GAMEID"] = "umu-0"
+        clean_env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in {"TMPDIR", "TEMP", "TMP", "TEMPDIR"}
+        }
+        clean_env["RUNTIMEPATH"] = self.test_runtime_default[1]
+        with patch.dict(os.environ, clean_env, clear=True):
+            umu_run.set_env(env, (self.test_exe, []))
+        for var in ("TMPDIR", "TEMP", "TMP", "TEMPDIR"):
+            self.assertNotIn(
+                var,
+                env,
+                f"Expected unset {var} not to be added to env",
+            )
+
+        # 2. Valid paths (/tmp, /var/tmp, $HOME/tmp) should be preserved
+        valid_paths = [tmp_root, str(home_tmp)]
+        if Path(var_tmp).is_dir() and os.access(var_tmp, os.W_OK | os.X_OK):
+            valid_paths.append(var_tmp)
+
+        for valid_dir in valid_paths:
+            with self.subTest(valid_dir=valid_dir):
+                env = dict(self.env)
+                env["WINEPREFIX"] = str(self.test_winepfx.resolve())
+                env["PROTONPATH"] = str(self.test_proton_dir.resolve())
+                env["GAMEID"] = "umu-0"
+                env["PROTON_CRASH_REPORT_DIR"] = f"{valid_dir}/umu_crashreports"
+
+                patched = dict(clean_env)
+                patched["HOME"] = str(fake_home)
+                patched["TMPDIR"] = valid_dir
+                patched.pop("PRESSURE_VESSEL_SHARE_HOME", None)
+                patched.pop("PRESSURE_VESSEL_HOME", None)
+                with patch.dict(os.environ, patched, clear=True):
+                    umu_run.set_env(env, (self.test_exe, []))
+
+                self.assertNotIn(
+                    "TMPDIR",
+                    env,
+                    f"Expected valid TMPDIR='{valid_dir}' not to be overridden",
+                )
+                self.assertEqual(
+                    env["PROTON_CRASH_REPORT_DIR"],
+                    f"{valid_dir}/umu_crashreports",
+                    f"Expected PROTON_CRASH_REPORT_DIR under '{valid_dir}' to be preserved",
+                )
+
+        # 3. Mixed env: sanitize only invalid vars, preserve valid and unset ones
+        with TemporaryDirectory(prefix="nix-shell-", dir=tmp_root) as nix_tmp:
+            env = dict(self.env)
+            env["WINEPREFIX"] = str(self.test_winepfx.resolve())
+            env["PROTONPATH"] = str(self.test_proton_dir.resolve())
+            env["GAMEID"] = "umu-0"
+
+            patched = dict(clean_env)
+            patched["HOME"] = str(fake_home)
+            patched["TMPDIR"] = nix_tmp
+            patched["TEMP"] = str(home_tmp)
+            patched.pop("PRESSURE_VESSEL_SHARE_HOME", None)
+            patched.pop("PRESSURE_VESSEL_HOME", None)
+            with patch.dict(os.environ, patched, clear=True):
+                umu_run.set_env(env, (self.test_exe, []))
+
+            self.assertEqual(env.get("TMPDIR"), tmp_root)
+            self.assertNotIn("TEMP", env)
+            self.assertNotIn("TMP", env)
+            self.assertNotIn("TEMPDIR", env)
+
+    def test_set_env_skips_tmpdir_sanitization_without_container_runtime(self):
+        """Test set_env does not rewrite TMPDIR when running on the host runtime."""
+        tmp_root = "/tmp"  # nosec B108
+        with TemporaryDirectory(prefix="nix-shell-", dir=tmp_root) as nix_tmp:
+            env = dict(self.env)
+            env["WINEPREFIX"] = str(self.test_winepfx.resolve())
+            env["PROTONPATH"] = str(self.test_proton_dir.resolve())
+            env["GAMEID"] = "umu-0"
+
+            with patch.dict(
+                os.environ,
+                {
+                    "RUNTIMEPATH": "",
+                    "TMPDIR": nix_tmp,
+                    "TEMP": nix_tmp,
+                },
+                clear=False,
+            ):
+                umu_run.set_env(env, (self.test_exe, []))
+
+            self.assertNotIn("TMPDIR", env)
+            self.assertNotIn("TEMP", env)
+
+    def test_umu_run_preserves_host_tmpdir_during_setup_and_sanitizes_for_container(
+        self,
+    ):
+        """Test umu_run keeps host TMPDIR during setup and sanitizes it before container launch."""
+        tmp_root = "/tmp"  # nosec B108
+        proton = self.test_compat.joinpath("GE-Proton11-1").resolve()
+        proton.mkdir()
+        proton.joinpath("proton").touch()
+        proton.joinpath("compatibilitytool.vdf").write_text(
+            vdf.dumps(
+                {
+                    "compatibilitytools": {
+                        "compat_tools": {
+                            proton.name: {
+                                "install_path": ".",
+                                "display_name": proton.name,
+                                "from_oslist": "windows",
+                                "to_oslist": "linux",
+                            }
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        proton.joinpath("toolmanifest.vdf").write_text(
+            vdf.dumps(
+                {
+                    "manifest": {
+                        "version": "2",
+                        "commandline": "/proton %verb%",
+                        "require_tool_appid": "4183110",
+                        "use_sessions": "1",
+                        "compatmanager_layer_name": "proton",
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        observed: dict[str, dict[str, str | None]] = {}
+
+        def mock_download(env, session_pools, *, download):  # noqa: ARG001
+            observed["download_proton"] = {
+                "TMPDIR": os.environ.get("TMPDIR"),
+            }
+            os.environ["PROTONPATH"] = proton.as_posix()
+            env["PROTONPATH"] = proton.as_posix()
+
+        def mock_setup(local, runtime_version, session_pools):  # noqa: ARG001
+            observed["setup_umu"] = {
+                "TMPDIR": os.environ.get("TMPDIR"),
+            }
+
+        def mock_run_command(command):  # noqa: ARG001
+            observed["run_command"] = {
+                "TMPDIR": os.environ.get("TMPDIR"),
+                "TEMP": os.environ.get("TEMP"),
+                "TMP": os.environ.get("TMP"),
+                "TEMPDIR": os.environ.get("TEMPDIR"),
+                "PROTON_CRASH_REPORT_DIR": os.environ.get("PROTON_CRASH_REPORT_DIR"),
+            }
+            return 0
+
+        mock_sock = MagicMock()
+        mock_sock.__enter__.return_value = mock_sock
+        mock_sock.__exit__.return_value = None
+
+        with TemporaryDirectory(prefix="nix-shell-", dir=tmp_root) as nix_tmp:
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "WINEPREFIX": self.test_winepfx.as_posix(),
+                        "GAMEID": self.test_file,
+                        "PROTONPATH": "GE-Proton",
+                        "TMPDIR": nix_tmp,
+                        "TEMP": nix_tmp,
+                        "TMP": nix_tmp,
+                        "TEMPDIR": nix_tmp,
+                    },
+                    clear=False,
+                ),
+                patch.object(umu_run, "UMU_LOCAL", self.test_local_share_parent),
+                patch.object(umu_run, "gettempdir", return_value=nix_tmp),
+                patch.object(umu_run, "download_proton", side_effect=mock_download),
+                patch.object(umu_run, "setup_umu", side_effect=mock_setup),
+                patch.object(umu_run, "build_command", return_value=("true",)),
+                patch.object(umu_run, "run_command", side_effect=mock_run_command),
+                patch.object(umu_run, "socket", return_value=mock_sock),
+            ):
+                result = umu_run.umu_run((self.test_exe, []))
+
+            self.assertEqual(result, 0)
+            self.assertEqual(
+                observed["download_proton"]["TMPDIR"],
+                nix_tmp,
+                "Expected host TMPDIR to remain intact during download_proton",
+            )
+            self.assertEqual(
+                observed["setup_umu"]["TMPDIR"],
+                nix_tmp,
+                "Expected host TMPDIR to remain intact during setup_umu",
+            )
+            self.assertEqual(
+                observed["run_command"],
+                {
+                    "TMPDIR": tmp_root,
+                    "TEMP": tmp_root,
+                    "TMP": tmp_root,
+                    "TEMPDIR": tmp_root,
+                    "PROTON_CRASH_REPORT_DIR": f"{tmp_root}/umu_crashreports",
+                },
+                "Expected temp env vars to be sanitized before launching container command",
+            )
+
     def test_setup_pfx_mv(self):
         """Test setup_pfx when moving the WINEPREFIX after creating it.
 

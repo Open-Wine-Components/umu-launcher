@@ -68,6 +68,29 @@ NET_TIMEOUT = 5.0
 
 NET_RETRIES = 3
 
+CONTAINER_TMPDIR_VARS: tuple[str, ...] = ("TMPDIR", "TEMP", "TMP", "TEMPDIR")
+
+_CONTAINER_RESERVED_PATHS: tuple[Path, ...] = (
+    Path("/app"),
+    Path("/bin"),
+    Path("/boot"),
+    Path("/dev"),
+    Path("/etc"),
+    Path("/gnu"),
+    Path("/lib"),
+    Path("/lib32"),
+    Path("/lib64"),
+    Path("/libx32"),
+    Path("/nix"),
+    Path("/proc"),
+    Path("/root"),
+    Path("/run"),
+    Path("/sbin"),
+    Path("/sys"),
+    Path("/usr"),
+    Path("/var"),
+)
+
 RuntimeVersion = tuple[str, str, str]
 
 is_gamescope_session: bool = (
@@ -322,6 +345,103 @@ def set_env(
     env["UMU_RUNTIME_UPDATE"] = os.environ.get("UMU_RUNTIME_UPDATE") or ""
     env["UMU_NO_PROTON"] = os.environ.get("UMU_NO_PROTON") or ""
     env["RUNTIMEPATH"] = runtime_path
+
+    if runtime_path:
+        sanitize_container_tmpdir(env)
+
+    return env
+
+
+def _is_reserved_container_path(path: Path, *, is_flatpak: bool) -> bool:
+    """Return whether path lies in a directory reserved or unshared by pressure-vessel."""
+    if path == Path("/"):
+        return True
+
+    var_tmp = Path("/var/tmp")  # nosec B108
+    if path == var_tmp or (not is_flatpak and path.is_relative_to(var_tmp)):
+        return False
+
+    run_media = Path("/run/media")
+    if path != run_media and path.is_relative_to(run_media):
+        return False
+
+    return any(path.is_relative_to(reserved) for reserved in _CONTAINER_RESERVED_PATHS)
+
+
+def _is_container_accessible_tmpdir(value: str) -> bool:
+    """Return whether a host temp directory path is usable inside pressure-vessel."""
+    if not value:
+        return False
+
+    raw = Path(value)
+    if not raw.is_absolute():
+        return False
+
+    tmp_root = Path("/tmp")  # nosec B108
+    if raw == tmp_root:
+        return True
+    if raw.is_relative_to(tmp_root):
+        return False
+
+    try:
+        resolved = raw.resolve(strict=True)
+    except OSError:
+        return False
+
+    if not resolved.is_dir() or not os.access(resolved, os.W_OK | os.X_OK):
+        return False
+
+    if resolved != tmp_root and resolved.is_relative_to(tmp_root):
+        return False
+
+    is_flatpak = os.environ.get("container") == "flatpak"  # noqa: SIM112
+    for candidate in (raw, resolved):
+        if _is_reserved_container_path(candidate, is_flatpak=is_flatpak):
+            return False
+
+    home_shared = os.environ.get(
+        "PRESSURE_VESSEL_SHARE_HOME"
+    ) != "0" and not os.environ.get("PRESSURE_VESSEL_HOME")
+    if not home_shared:
+        with suppress(OSError, RuntimeError):
+            home = Path.home()
+            home_resolved = home.resolve()
+            if raw.is_relative_to(home) or resolved.is_relative_to(home_resolved):
+                return False
+
+    return True
+
+
+def sanitize_container_tmpdir(env: dict[str, str]) -> dict[str, str]:
+    """Sanitize temporary directory variables before entering pressure-vessel.
+
+    Host temporary directories under /tmp (such as nix-shell scratch dirs),
+    non-existent directories, or paths inside container-reserved hierarchies
+    are not guaranteed to exist inside pressure-vessel and can break tools
+    like pv-adverb and winetricks/mktemp.
+    """
+    for var in CONTAINER_TMPDIR_VARS:
+        if var in env:
+            val = env[var]
+        elif var in os.environ:
+            val = os.environ[var]
+        else:
+            continue
+        if not _is_container_accessible_tmpdir(val):
+            log.debug(
+                "Sanitizing %s='%s' to '/tmp' for container runtime",
+                var,
+                val,
+            )
+            env[var] = "/tmp"  # nosec B108
+
+    crash_dir = env.get("PROTON_CRASH_REPORT_DIR")
+    if crash_dir and not _is_container_accessible_tmpdir(str(Path(crash_dir).parent)):
+        log.debug(
+            "Sanitizing PROTON_CRASH_REPORT_DIR='%s' to '/tmp/umu_crashreports' for container runtime",
+            crash_dir,
+        )
+        env["PROTON_CRASH_REPORT_DIR"] = "/tmp/umu_crashreports"  # nosec B108
 
     return env
 
