@@ -2596,6 +2596,223 @@ class TestGameLauncher(unittest.TestCase):
             "Expected PROTONPATH to be proton dir in compat",
         )
 
+    def _make_compat_tool(self, root: Path, name: str, appid: str = "1628350") -> Path:
+        """Create a minimal valid compatibility tool directory."""
+        tool = root.joinpath(name)
+        tool.mkdir(parents=True, exist_ok=True)
+        tool.joinpath("proton").touch()
+        tool.joinpath("compatibilitytool.vdf").write_text(
+            vdf.dumps(
+                {
+                    "compatibilitytools": {
+                        "compat_tools": {
+                            name: {
+                                "install_path": ".",
+                                "display_name": name,
+                                "from_oslist": "windows",
+                                "to_oslist": "linux",
+                            }
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        tool.joinpath("toolmanifest.vdf").write_text(
+            vdf.dumps(
+                {
+                    "manifest": {
+                        "version": "2",
+                        "commandline": "/proton %verb%",
+                        "require_tool_appid": appid,
+                        "use_sessions": "1",
+                        "compatmanager_layer_name": "proton",
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        return tool
+
+    def test_get_from_compat_empty_protonpath_defaults_to_umu_proton(self):
+        """Use UMU-Proton and skip invalid entries when PROTONPATH is empty."""
+        self._make_compat_tool(self.test_umu_compat, "umu-sniper")
+        self._make_compat_tool(self.test_compat, "GE-Proton10-1")
+        expected = self._make_compat_tool(self.test_compat, "UMU-Proton-9.0-4")
+        # Non-directory archive and incomplete directory should be ignored.
+        self.test_compat.joinpath("UMU-Proton-9.0-5.tar.gz").touch()
+        self.test_compat.joinpath("UMU-Proton-9.0-6").mkdir()
+
+        os.environ["PROTONPATH"] = ""
+
+        result = umu_proton._get_from_compat(
+            self.env, (self.test_umu_compat, self.test_compat)
+        )
+
+        self.assertIs(result, self.env)
+        self.assertEqual(self.env["PROTONPATH"], str(expected))
+
+    def test_get_umu_proton_noupdate(self):
+        """Skip GitHub update checks when UMU_RUNTIME_UPDATE=0 and Proton exists."""
+        self._make_compat_tool(self.test_umu_compat, "umu-sniper")
+        umu_latest = self._make_compat_tool(self.test_umu_compat, "UMU-Latest")
+        ge_latest = self._make_compat_tool(self.test_umu_compat, "GE-Latest")
+        umu_scout = self._make_compat_tool(self.test_umu_compat, "umu-scout")
+        self._make_compat_tool(self.test_compat, "UMU-Proton-9.0-3")
+        umu_proton_newest = self._make_compat_tool(self.test_compat, "UMU-Proton-9.0-4")
+        self._make_compat_tool(self.test_compat, "GE-Proton9-27")
+        ge_proton_newest = self._make_compat_tool(self.test_compat, "GE-Proton10-1")
+
+        cases = (
+            ("", umu_proton_newest),
+            ("UMU-Proton", umu_proton_newest),
+            ("GE-Proton", ge_proton_newest),
+            ("UMU-Latest", umu_latest),
+            ("GE-Latest", ge_latest),
+            ("umu-scout", umu_scout),
+        )
+
+        for token, expected in cases:
+            with (
+                self.subTest(token=token),
+                patch.object(umu_proton, "UMU_COMPAT", self.test_umu_compat),
+                patch.object(umu_proton, "STEAM_COMPAT", self.test_compat),
+                patch.object(umu_proton, "UMU_CACHE", self.test_cache_home),
+                patch.object(umu_proton, "_fetch_releases") as fetch_releases,
+                patch.object(umu_proton, "_fetch_patch") as fetch_patch,
+                patch.object(umu_proton, "_get_delta") as get_delta,
+                patch.object(umu_proton, "_get_latest") as get_latest,
+            ):
+                os.environ["UMU_RUNTIME_UPDATE"] = "0"
+                os.environ["PROTONPATH"] = token
+                self.env["PROTONPATH"] = ""
+                self.test_session_pools[1].request.reset_mock()
+
+                result = umu_proton.get_umu_proton(self.env, self.test_session_pools)
+
+                self.assertIs(result, self.env)
+                self.assertEqual(self.env["PROTONPATH"], str(expected))
+                self.assertEqual(os.environ["PROTONPATH"], str(expected))
+                fetch_releases.assert_not_called()
+                fetch_patch.assert_not_called()
+                get_delta.assert_not_called()
+                get_latest.assert_not_called()
+                self.test_session_pools[1].request.assert_not_called()
+
+    def test_get_umu_proton_noupdate_missing(self):
+        """Download initial Proton when UMU_RUNTIME_UPDATE=0 and none is installed."""
+        # An incomplete directory without toolmanifest.vdf must not block install.
+        self.test_compat.joinpath("GE-Proton10-1").mkdir()
+        self.test_compat.joinpath("GE-Proton10-2.tar.gz").touch()
+
+        os.environ["UMU_RUNTIME_UPDATE"] = "0"
+        os.environ["PROTONPATH"] = "GE-Proton"
+
+        with (
+            patch.object(umu_proton, "UMU_COMPAT", self.test_umu_compat),
+            patch.object(umu_proton, "STEAM_COMPAT", self.test_compat),
+            patch.object(umu_proton, "UMU_CACHE", self.test_cache_home),
+            patch.object(
+                umu_proton,
+                "_fetch_releases",
+                return_value=(("GE-Proton10-1.sha512sum", ""), ("GE-Proton10-1.tar.gz", "")),
+            ) as fetch_releases,
+            patch.object(umu_proton, "_fetch_patch", return_value=b""),
+            patch.object(umu_proton, "_get_delta", return_value=None),
+            patch.object(umu_proton, "_get_latest", return_value=self.env) as get_latest,
+        ):
+            result = umu_proton.get_umu_proton(self.env, self.test_session_pools)
+
+        self.assertIs(result, self.env)
+        fetch_releases.assert_called_once()
+        get_latest.assert_called_once()
+
+    def test_get_umu_proton_update_default(self):
+        """Check for Proton updates when UMU_RUNTIME_UPDATE is unset or 1."""
+        self._make_compat_tool(self.test_compat, "GE-Proton9-27")
+
+        for updates in (None, "1"):
+            with (
+                self.subTest(updates=updates),
+                patch.object(umu_proton, "UMU_COMPAT", self.test_umu_compat),
+                patch.object(umu_proton, "STEAM_COMPAT", self.test_compat),
+                patch.object(umu_proton, "UMU_CACHE", self.test_cache_home),
+                patch.object(umu_proton, "_fetch_releases", return_value=()) as fetch_releases,
+                patch.object(umu_proton, "_fetch_patch", return_value=b""),
+                patch.object(umu_proton, "_get_delta", return_value=None),
+                patch.object(umu_proton, "_get_latest", return_value=None),
+            ):
+                if updates is None:
+                    os.environ.pop("UMU_RUNTIME_UPDATE", None)
+                else:
+                    os.environ["UMU_RUNTIME_UPDATE"] = updates
+                os.environ["PROTONPATH"] = "GE-Proton"
+
+                result = umu_proton.get_umu_proton(self.env, self.test_session_pools)
+
+                self.assertIs(result, self.env)
+                fetch_releases.assert_called_once()
+
+    def test_get_umu_proton_runtime_tool_no_network(self):
+        """Resolve passthrough runtime tools without hitting GitHub."""
+        os.environ.pop("UMU_RUNTIME_UPDATE", None)
+        os.environ["PROTONPATH"] = "umu-sniper"
+
+        with (
+            patch.object(umu_proton, "UMU_COMPAT", self.test_umu_compat),
+            patch.object(umu_proton, "STEAM_COMPAT", self.test_compat),
+            patch.object(umu_proton, "UMU_CACHE", self.test_cache_home),
+            patch.object(umu_proton, "_fetch_releases") as fetch_releases,
+            patch.object(umu_proton, "_fetch_patch") as fetch_patch,
+        ):
+            result = umu_proton.get_umu_proton(self.env, self.test_session_pools)
+
+        self.assertIs(result, self.env)
+        self.assertEqual(
+            self.env["PROTONPATH"], str(self.test_umu_compat.joinpath("umu-sniper"))
+        )
+        fetch_releases.assert_not_called()
+        fetch_patch.assert_not_called()
+
+    def test_umu_run_noupdate_skips_proton_and_runtime_updates(self):
+        """Skip both Proton and Sniper update requests when UMU_RUNTIME_UPDATE=0."""
+        proton = self._make_compat_tool(
+            self.test_compat.resolve(), "GE-Proton9-27", appid="1628350"
+        )
+        steamrt3 = self.test_local_share_parent.resolve().joinpath("steamrt3")
+        copytree(self.test_user_share, steamrt3, dirs_exist_ok=True, symlinks=True)
+        umu_util.write_install_marker(steamrt3)
+
+        mock_http_pool = MagicMock()
+        mock_http_pool.__enter__.return_value = mock_http_pool
+        mock_http_pool.__exit__.return_value = None
+        mock_sock = MagicMock()
+        mock_sock.__enter__.return_value = mock_sock
+        mock_sock.__exit__.return_value = None
+
+        os.environ["WINEPREFIX"] = self.test_winepfx.as_posix()
+        os.environ["GAMEID"] = self.test_file
+        os.environ["PROTONPATH"] = "GE-Proton"
+        os.environ["UMU_RUNTIME_UPDATE"] = "0"
+
+        with (
+            patch.object(umu_run, "UMU_LOCAL", self.test_local_share_parent.resolve()),
+            patch.object(umu_run, "STEAM_COMPAT", self.test_compat.resolve()),
+            patch.object(umu_proton, "UMU_COMPAT", self.test_umu_compat.resolve()),
+            patch.object(umu_proton, "STEAM_COMPAT", self.test_compat.resolve()),
+            patch.object(umu_proton, "UMU_CACHE", self.test_cache_home.resolve()),
+            patch.object(umu_runtime.RUNTIME_VERSIONS["1628350"], "path", steamrt3),
+            patch.object(umu_run, "PoolManager", return_value=mock_http_pool),
+            patch.object(umu_run, "run_command", return_value=0),
+            patch.object(umu_run, "socket", return_value=mock_sock),
+        ):
+            result = umu_run.umu_run((self.test_exe, []))
+
+        self.assertEqual(result, 0)
+        self.assertEqual(os.environ["PROTONPATH"], str(proton))
+        self.assertEqual(os.environ["RUNTIMEPATH"], str(steamrt3))
+        mock_http_pool.request.assert_not_called()
+
     def test_extract_tarfile_err(self):
         """Test extract_tarfile when passed a non-gzip compressed archive.
 

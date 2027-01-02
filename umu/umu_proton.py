@@ -75,17 +75,29 @@ def get_umu_proton(env: dict[str, str], session_pools: SessionPools) -> dict[str
     /compatibilitytools.d'.
 
     Protons installed in system paths will not be searched. When the user's
-    network is unreachable, the launcher will fallback to using the latest
-    version of UMU-Proton or GE-Proton installed.
+    network is unreachable or $UMU_RUNTIME_UPDATE is set to '0', the launcher
+    will use the latest installed matching compatibility tool instead of
+    fetching updates from Github.
     """
     # Subset of Github release assets from the Github API (ver. 2022-11-28)
     # First element is the digest asset, second is the Proton asset. Each asset
     # will contain the asset's name and the URL that hosts it.
     assets: tuple[tuple[str, str], tuple[str, str]] | tuple[()] = ()
     patch: bytes = b""
+    compatdirs = (UMU_COMPAT, STEAM_COMPAT)
 
     STEAM_COMPAT.mkdir(exist_ok=True, parents=True)
     UMU_CACHE.mkdir(parents=True, exist_ok=True)
+
+    if _get_umu_runtime_tool(env, os.environ.get("PROTONPATH", "")) is env:
+        return env
+
+    if (
+        os.environ.get("UMU_RUNTIME_UPDATE") == "0"
+        and _get_from_compat(env, compatdirs) is env
+    ):
+        log.info("Proton updates disabled, skipping")
+        return env
 
     try:
         log.debug("Sending request to 'api.github.com'...")
@@ -97,9 +109,6 @@ def get_umu_proton(env: dict[str, str], session_pools: SessionPools) -> dict[str
 
     with TemporaryDirectory(dir=UMU_CACHE) as tmpcache:
         tmpdirs: SessionCaches = (get_tempdir(), Path(tmpcache))
-        compatdirs = (UMU_COMPAT, STEAM_COMPAT)
-        if _get_umu_runtime_tool(env, os.environ.get("PROTONPATH", "")) is env:
-            return env
         if _get_delta(env, UMU_COMPAT, patch, assets, session_pools) is env:
             return env
         if _get_latest(env, compatdirs, tmpdirs, assets, session_pools) is env:
@@ -480,13 +489,18 @@ def _get_from_compat(
     from a digest mismatch, request failure or unreachable network, the latest
     existing Proton build of that same version will be used
     """
-    version: str = os.environ.get("PROTONPATH", ProtonVersion.UMUProton.value)
+    version: str = os.environ.get("PROTONPATH") or ProtonVersion.UMUProton.value
 
     for compat in compats:
         try:
             latest: Path = max(
                 filter(
-                    lambda proton: proton.name.startswith(version), compat.glob("*")
+                    lambda proton: (
+                        proton.is_dir()
+                        and proton.joinpath("toolmanifest.vdf").is_file()
+                        and proton.name.startswith(version)
+                    ),
+                    compat.glob("*"),
                 ),
                 key=lambda proton: [
                     int(text) if text.isdigit() else text.lower()
